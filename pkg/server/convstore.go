@@ -10,103 +10,66 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/esrrhs/divvy/pkg/engine"
-	"github.com/esrrhs/divvy/pkg/models"
+	"unicode/utf8"
 )
 
-// Conversation is a persistent project thread: one workdir, saved run
-// settings (never the API key), a message log, and a short work log used
-// as the only earlier-turn context for follow-up runs.
+// Conversation is one persistent upper-layer thread. divvy owns this
+// transcript; the underlying agent app can change without losing it.
 type Conversation struct {
-	ID               string               `json:"id"`
-	Title            string               `json:"title"`
-	WorkDir          string               `json:"workdir"`
-	CreatedAt        time.Time            `json:"created_at"`
-	UpdatedAt        time.Time            `json:"updated_at"`
-	Settings         ConversationSettings `json:"settings"`
-	Messages         []ConvMessage        `json:"messages"`
-	WorkLog          []string             `json:"work_log"`
-	SessionIDs       []string             `json:"session_ids"`
-	CurrentSessionID string               `json:"current_session_id,omitempty"`
-	Queue            *QueuedTurn          `json:"queue,omitempty"`
-	Steer            *PendingSteer        `json:"steer,omitempty"`
-	RolledBackTurns  []string             `json:"rolled_back_turns,omitempty"`
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	WorkDir   string    `json:"workdir"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	Messages []ConvMessage `json:"messages"`
+	WorkLog  []string      `json:"work_log"`
+
+	// Backend is the external agent app that executes turns. Unlike the old
+	// design there is no in-house/native executor anymore. BackendAuto means
+	// divvy chose it and may fail over to another ready agent automatically.
+	Backend     string `json:"backend"`
+	BackendAuto bool   `json:"backend_auto,omitempty"`
+	// BackendFallback is the ordered chain tried when the current app reports
+	// an exhausted quota.
+	BackendFallback []string        `json:"backend_fallback,omitempty"`
+	BackendSwitches []BackendSwitch `json:"backend_switches,omitempty"`
+	// NeedsHandoff asks the next turn to prepend the conversation brief.
+	NeedsHandoff bool `json:"needs_handoff,omitempty"`
 }
 
-// QueuedTurn is the single follow-up waiting to start when the current run
-// finishes (completed, failed, or aborted — not paused).
-type QueuedTurn struct {
-	Text       string          `json:"text"`
-	Paths      []string        `json:"paths,omitempty"`
-	Selections []codeSelection `json:"selections,omitempty"`
-	CreatedAt  time.Time       `json:"created_at"`
-}
-
-// PendingSteer is a mid-run follow-up that should be injected into the
-// current turn (next leaf or a replan) rather than starting a new turn.
-type PendingSteer struct {
-	Text       string          `json:"text"`
-	Paths      []string        `json:"paths,omitempty"`
-	Selections []codeSelection `json:"selections,omitempty"`
-	InjectID   string          `json:"inject_id,omitempty"`
-	CreatedAt  time.Time       `json:"created_at"`
-}
-
-// ConversationSettings are the knobs reused on every turn in a conversation.
-// API keys must never appear here or in the conversation file.
-type ConversationSettings struct {
-	Model        string  `json:"model,omitempty"`
-	BaseURL      string  `json:"base_url,omitempty"`
-	Parallel     int     `json:"parallel,omitempty"`
-	Isolate      bool    `json:"isolate"`
-	GitCommit    bool    `json:"git_commit"`
-	Web          bool    `json:"web"`
-	Browser      bool    `json:"browser"`
-	ApprovalMode string  `json:"approval_mode,omitempty"`
-	BudgetTokens int     `json:"budget_tokens,omitempty"`
-	MaxCost      float64 `json:"max_cost,omitempty"`
-	// AgentMode is "direct" (persistent tool loop) or "guided" (task tree).
-	// Empty is treated as guided so older conversation files stay compatible.
-	AgentMode string `json:"agent_mode,omitempty"`
+// BackendSwitch is one recorded handover between underlying agents.
+type BackendSwitch struct {
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // ConvMessage is one visible item in the conversation transcript.
-// Kind distinguishes user requests from execution status; raw logs are
-// never stored as if they were a model reply.
 type ConvMessage struct {
-	ID          string              `json:"id"`
-	Role        string              `json:"role"` // "user", "system", or "assistant"
-	Kind        string              `json:"kind"` // user, run_started, run_finished, notice, need_key
-	Text        string              `json:"text"`
-	SessionID   string              `json:"session_id,omitempty"`
-	Outcome     string              `json:"outcome,omitempty"`
-	CreatedAt   time.Time           `json:"created_at"`
-	Attachments []fileRef           `json:"attachments,omitempty"`
-	Changes     []turnChangeSummary `json:"changes,omitempty"`
+	ID        string    `json:"id"`
+	Role      string    `json:"role"` // user | system | assistant
+	Kind      string    `json:"kind"` // user, run_started, run_finished, notice, model_reply
+	Text      string    `json:"text"`
+	HTML      string    `json:"html,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 const (
 	convMaxWorkLog     = 24
-	memRecentTurns     = 4
+	memRecentTurns     = 6
 	memRecentUserChars = 2000
 	memRecentResChars  = 800
-	memOldTurns        = 16
-	memMaxBytes        = 24 << 10
+	memOldTurns        = 64
+	memMaxBytes        = 32 << 10
 
-	// convContextNote is shown to the user and stored on every API view so
-	// we never imply a raw-chat memory the engine does not have.
-	convContextNote = "同一对话会沿用本项目目录和已保存的模型设置。直接 agent 模式在同一段工具对话里读/搜索/修改/按真实工具结果自修，并给出模型自己写的总结；任务树模式仍会先规划再按叶子执行。近期约 4 轮会保留较完整的需求、插入的调整和变更要点；更早的轮次会压缩成一行摘要，总共大约二十轮、体积有上限——不是无限完整记忆，工作区里的文件才是事实来源。项目感知来自实际的读/检索和一份有限的目录地图，不是语义索引；用 @ 仍可强制附加指定文件（有大小和路径限制，不会整库原文注入）。运行中默认把追问「插入到当前轮」：直接模式下会在当前工具结束后的下一模型步骤注入同一循环，不会取消丢掉整轮已完成的修改；任务树模式下执行中会立刻打断当前叶子并纳入接下来的步骤或重新规划（已完成叶子保留，该叶子尚未合并的改动会丢弃）。若正在叶子审批或问答则先记下，不会绕过审批。也可以改排队到下一轮，或中止并用新指令接管。暂停后请先续跑，或中止后接管；暂停期间可以把调整记下，续跑后再注入，不会自动开跑排队项。API key 只留在本次服务进程的内存中，不会写入对话历史或事件流。服务重启后若模型需要密钥，需要重新填写。"
-
-	kindUser         = "user"
-	kindRunStarted   = "run_started"
-	kindRunFinished  = "run_finished"
-	kindNotice       = "notice"
-	kindNeedKey      = "need_key"
-	kindModelReply   = "model_reply"
-	kindToolActivity = "tool_activity"
-	kindAsk          = "ask"
-	kindAskAnswer    = "ask_answer"
+	kindUser        = "user"
+	kindRunStarted  = "run_started"
+	kindRunFinished = "run_finished"
+	kindNotice      = "notice"
+	kindModelReply  = "model_reply"
 )
 
 func conversationsDir(dataDir string) string {
@@ -141,19 +104,13 @@ func newConvID() (string, error) {
 	return "conv_" + time.Now().UTC().Format("20060102_150405") + "_" + hex.EncodeToString(b[:]), nil
 }
 
-func newSessionID() string {
-	var b [3]byte
-	_, _ = rand.Read(b[:])
-	return "sess_" + time.Now().UTC().Format("20060102_150405") + "_" + hex.EncodeToString(b[:])
-}
-
 func newMsgID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return "msg_" + time.Now().UTC().Format("20060102_150405") + "_" + hex.EncodeToString(b[:])
 }
 
-func newConversation(workdir string, settings ConversationSettings, title string) (*Conversation, error) {
+func newConversation(workdir, title, backend string) (*Conversation, error) {
 	id, err := newConvID()
 	if err != nil {
 		return nil, err
@@ -163,24 +120,25 @@ func newConversation(workdir string, settings ConversationSettings, title string
 		title = filepath.Base(workdir)
 	}
 	return &Conversation{
-		ID:        id,
-		Title:     title,
-		WorkDir:   workdir,
-		CreatedAt: now,
-		UpdatedAt: now,
-		Settings:  settings,
-		Messages:  nil,
-		WorkLog:   nil,
+		ID:              id,
+		Title:           title,
+		WorkDir:         workdir,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Messages:        []ConvMessage{},
+		WorkLog:         []string{},
+		Backend:         backend,
+		BackendFallback: []string{},
+		BackendSwitches: []BackendSwitch{},
 	}, nil
 }
 
-func (c *Conversation) appendMessage(role, kind, text, sessionID, outcome string, secrets []string) ConvMessage {
+func (c *Conversation) appendMessage(role, kind, text, outcome string) ConvMessage {
 	msg := ConvMessage{
 		ID:        newMsgID(),
 		Role:      role,
 		Kind:      kind,
-		Text:      Redact(text, secrets...),
-		SessionID: sessionID,
+		Text:      text,
 		Outcome:   outcome,
 		CreatedAt: time.Now().UTC(),
 	}
@@ -189,8 +147,17 @@ func (c *Conversation) appendMessage(role, kind, text, sessionID, outcome string
 	return msg
 }
 
-func (c *Conversation) appendWorkLog(entry string, secrets []string) {
-	entry = strings.TrimSpace(Redact(entry, secrets...))
+func (c *Conversation) appendMessageHTML(role, kind, text, outcome, html string) ConvMessage {
+	msg := c.appendMessage(role, kind, text, outcome)
+	if html != "" {
+		msg.HTML = html
+		c.Messages[len(c.Messages)-1].HTML = html
+	}
+	return msg
+}
+
+func (c *Conversation) appendWorkLog(entry string) {
+	entry = strings.TrimSpace(entry)
 	if entry == "" {
 		return
 	}
@@ -200,27 +167,12 @@ func (c *Conversation) appendWorkLog(entry string, secrets []string) {
 	}
 }
 
-func saveConversation(dataDir string, c *Conversation, secrets []string) error {
+func saveConversation(dataDir string, c *Conversation) error {
 	if c == nil {
 		return fmt.Errorf("cannot save nil conversation")
 	}
 	if !validConversationID(c.ID) {
 		return fmt.Errorf("invalid conversation id")
-	}
-	// Belt-and-braces: never let a known key land on disk, even if a user
-	// pasted it into a request or a summary echoed it.
-	c.Title = Redact(c.Title, secrets...)
-	for i := range c.Messages {
-		c.Messages[i].Text = Redact(c.Messages[i].Text, secrets...)
-	}
-	for i := range c.WorkLog {
-		c.WorkLog[i] = Redact(c.WorkLog[i], secrets...)
-	}
-	if c.Steer != nil {
-		c.Steer.Text = Redact(c.Steer.Text, secrets...)
-	}
-	if c.Queue != nil {
-		c.Queue.Text = Redact(c.Queue.Text, secrets...)
 	}
 	c.UpdatedAt = time.Now().UTC()
 
@@ -232,30 +184,27 @@ func saveConversation(dataDir string, c *Conversation, secrets []string) error {
 	if err != nil {
 		return fmt.Errorf("encode conversation: %w", err)
 	}
-	// Final scan of the raw payload so a future field cannot leak a key.
-	payload := RedactBytes(data, secrets...)
-
 	tmp, err := os.CreateTemp(dir, "conv_*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp conversation file: %w", err)
 	}
 	tmpPath := tmp.Name()
-	if _, err := tmp.Write(payload); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("write conversation: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := os.Rename(tmpPath, conversationPath(dataDir, c.ID)); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("replace conversation file: %w", err)
 	}
 	return nil
@@ -276,7 +225,25 @@ func loadConversation(dataDir, id string) (*Conversation, error) {
 	if c.ID != id {
 		return nil, fmt.Errorf("conversation id mismatch")
 	}
+	normalizeConversation(&c)
 	return &c, nil
+}
+
+// normalizeConversation keeps the API shape stable: an empty conversation
+// must expose [] rather than null for list fields.
+func normalizeConversation(c *Conversation) {
+	if c.Messages == nil {
+		c.Messages = []ConvMessage{}
+	}
+	if c.WorkLog == nil {
+		c.WorkLog = []string{}
+	}
+	if c.BackendFallback == nil {
+		c.BackendFallback = []string{}
+	}
+	if c.BackendSwitches == nil {
+		c.BackendSwitches = []BackendSwitch{}
+	}
 }
 
 func listConversations(dataDir string) ([]*Conversation, error) {
@@ -314,289 +281,263 @@ func deleteConversationFile(dataDir, id string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	_ = os.Remove(handoffTranscriptPath(dataDir, id))
 	return nil
 }
 
-// followUpGoal builds the goal sent to a new guided run. The user's current
-// request comes first; earlier conversation memory and automatic project
-// context follow, then any explicit @ attachments.
-func followUpGoal(userText, memory, fileContext, projectContext string) string {
-	userText = strings.TrimSpace(userText)
-	var b strings.Builder
-	b.WriteString(userText)
-	if strings.TrimSpace(memory) != "" {
-		b.WriteString("\n\n---\nConversation memory (recent turns kept in more detail, earlier turns compressed; not infinite raw chat; files on disk are the source of truth):\n")
-		b.WriteString(strings.TrimSpace(memory))
-		b.WriteByte('\n')
-	}
-	if strings.TrimSpace(projectContext) != "" {
-		b.WriteString(projectContext)
-	}
-	if strings.TrimSpace(fileContext) != "" {
-		b.WriteString(fileContext)
-	}
-	return strings.TrimSpace(b.String())
+func handoffTranscriptPath(dataDir, id string) string {
+	return filepath.Join(dataDir, "handoffs", id+".md")
 }
 
-// conversationMemory prefers recent user requests, mid-turn steers and change
-// lists in fuller form, and compresses older turns.
+func workdirHandoffTranscriptPath(workdir, id string) string {
+	return filepath.Join(workdir, ".divvy", "handoffs", id+".md")
+}
+
+// writeHandoffTranscript exports the full upper transcript for the next app.
+// The handoff brief is deliberately compressed; this file is the lossless
+// fallback for long conversations and is only referenced by path.
+func (s *Server) writeHandoffTranscript(c *Conversation) (string, error) {
+	if c == nil || len(c.Messages) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	b.WriteString("# divvy 上层会话完整记录\n\n")
+	fmt.Fprintf(&b, "- 对话：%s\n", c.ID)
+	fmt.Fprintf(&b, "- 标题：%s\n", c.Title)
+	fmt.Fprintf(&b, "- 工作目录：%s\n", c.WorkDir)
+	fmt.Fprintf(&b, "- 导出时间：%s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "- 总轮次：%d\n\n---\n\n", len(groupConvTurns(c)))
+	for _, m := range c.Messages {
+		label := m.Kind
+		switch m.Kind {
+		case kindUser:
+			label = "用户"
+		case kindModelReply:
+			label = "助手"
+		case kindRunStarted:
+			label = "开始执行"
+		case kindRunFinished:
+			label = "执行结束"
+		case kindNotice:
+			label = "系统提示"
+		}
+		if m.Outcome != "" {
+			label += "（" + m.Outcome + "）"
+		}
+		fmt.Fprintf(&b, "## %s · %s\n\n%s\n\n", m.CreatedAt.UTC().Format("2006-01-02 15:04:05Z"), label, m.Text)
+	}
+
+	data := b.String()
+	var path string
+	if c.WorkDir != "" {
+		primary := workdirHandoffTranscriptPath(c.WorkDir, c.ID)
+		if err := writeHandoffFile(primary, data); err == nil {
+			path = primary
+			ensureDivvyGitignore(c.WorkDir)
+		}
+	}
+	if path == "" {
+		secondary := handoffTranscriptPath(s.dataDir, c.ID)
+		if err := writeHandoffFile(secondary, data); err != nil {
+			return "", err
+		}
+		path = secondary
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return path, nil
+}
+
+// ensureDivvyGitignore keeps the handoff directory invisible to git in the
+// user's project. It never overwrites an existing .gitignore.
+func ensureDivvyGitignore(workdir string) {
+	path := filepath.Join(workdir, ".divvy", ".gitignore")
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, []byte("*\n"), 0o644)
+}
+
+func writeHandoffFile(path, data string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "handoff_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// conversationMemory compresses the upper transcript for a handoff. Recent
+// turns keep the user request and the final answer; older turns collapse to
+// one line each. It is budgeted from the newest side: recent turns are always
+// kept, then older turns are added newest-first until the byte budget is
+// full. A long conversation therefore loses its earliest turns, never the
+// context immediately before the takeover.
 func conversationMemory(c *Conversation) string {
-	if c == nil {
+	if c == nil || len(c.Messages) == 0 {
 		return ""
 	}
 	turns := groupConvTurns(c)
 	if len(turns) == 0 {
-		// Fall back to the older work-log shape if messages are missing.
-		if len(c.WorkLog) == 0 {
-			return ""
-		}
-		var b strings.Builder
-		for i, e := range c.WorkLog {
-			fmt.Fprintf(&b, "%d. %s\n", i+1, e)
-		}
-		return strings.TrimSpace(b.String())
+		return ""
 	}
 	recentFrom := 0
 	if len(turns) > memRecentTurns {
 		recentFrom = len(turns) - memRecentTurns
 	}
-	oldFrom := 0
-	if recentFrom > memOldTurns {
-		oldFrom = recentFrom - memOldTurns
+
+	var recent strings.Builder
+	for i := recentFrom; i < len(turns); i++ {
+		recent.WriteString(turns[i].detailed())
 	}
+	recentText := recent.String()
+	// Reserve room for the headers and the omission note.
+	budget := memMaxBytes - 512
+	if len(recentText) > budget {
+		recentText = truncateBytes(recentText, budget) + "\n...(最近轮次过长，已截断)\n"
+	}
+	oldBudget := budget - len(recentText)
+
+	var old []string
+	used := 0
+	firstIncluded := recentFrom
+	for i := recentFrom - 1; i >= 0 && len(old) < memOldTurns; i-- {
+		text := fmt.Sprintf("%d. %s\n", i+1, turns[i].compact())
+		if used+len(text) > oldBudget {
+			break
+		}
+		old = append(old, text)
+		used += len(text)
+		firstIncluded = i
+	}
+
 	var b strings.Builder
-	if len(c.RolledBackTurns) > 0 {
-		b.WriteString("IMPORTANT: one or more earlier turns were rolled back. Their file changes were undone and are no longer on disk. Do not assume those edits are still in the project; the workspace is the source of truth.\n")
+	fmt.Fprintf(&b, "会话轮次：共 %d 轮；最近 %d 轮为完整记录，更早轮次为压缩摘要。\n", len(turns), len(turns)-recentFrom)
+	if firstIncluded > 0 {
+		fmt.Fprintf(&b, "最早的 %d 轮已省略；工作区文件才是事实来源。\n", firstIncluded)
 	}
-	if oldFrom > 0 {
-		fmt.Fprintf(&b, "(omitted %d older turns)\n", oldFrom)
-	}
-	n := 1
-	for i := oldFrom; i < recentFrom; i++ {
-		fmt.Fprintf(&b, "%d. %s\n", n, turns[i].compact())
-		n++
+	for i := len(old) - 1; i >= 0; i-- {
+		b.WriteString(old[i])
 	}
 	if recentFrom < len(turns) {
-		b.WriteString("Recent turns in more detail:\n")
-		for i := recentFrom; i < len(turns); i++ {
-			b.WriteString(turns[i].detailed())
-		}
+		b.WriteString("最近几轮完整记录：\n")
 	}
-	out := b.String()
-	if len(out) > memMaxBytes {
-		return out[:memMaxBytes] + "\n...(conversation memory truncated)\n"
-	}
-	return strings.TrimSpace(out)
+	b.WriteString(recentText)
+	return strings.TrimSpace(b.String())
 }
 
 type convTurn struct {
-	user        string
-	sessionID   string
-	steers      []string
-	outcome     string
-	result      string
-	changes     []string
-	attachments []string
-	rolledBack  bool
+	user      string
+	assistant string
+	outcome   string
+	result    string
 }
 
 func (t convTurn) compact() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "User: %s", oneLine(t.user, 200))
+	line := fmt.Sprintf("User: %s", oneLine(t.user, 200))
 	if t.outcome != "" {
-		fmt.Fprintf(&b, " | Outcome: %s", t.outcome)
+		line += " | Outcome: " + t.outcome
 	}
-	if len(t.changes) > 0 {
-		fmt.Fprintf(&b, " | Changes: %s", strings.Join(t.changes, ", "))
+	if t.assistant != "" {
+		line += " | Assistant: " + oneLine(t.assistant, 160)
+	} else if t.outcome != "completed" {
+		if s := oneLine(t.result, 160); s != "" {
+			line += " | Result: " + s
+		}
 	}
-	if s := oneLine(t.result, 160); s != "" {
-		fmt.Fprintf(&b, " | Result: %s", s)
-	}
-	if t.rolledBack {
-		b.WriteString(" | ROLLED BACK: these file changes were undone and no longer exist on disk. Do not assume they are still in the project.")
-	}
-	return b.String()
+	return line
 }
 
 func (t convTurn) detailed() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "- User: %s\n", clipRunes(strings.TrimSpace(t.user), memRecentUserChars))
-	if len(t.attachments) > 0 {
-		fmt.Fprintf(&b, "  Attachments: %s\n", strings.Join(t.attachments, ", "))
-	}
-	for _, s := range t.steers {
-		fmt.Fprintf(&b, "  Injected follow-up: %s\n", clipRunes(s, 400))
-	}
+	fmt.Fprintf(&b, "User: %s\n", oneLine(t.user, memRecentUserChars))
 	if t.outcome != "" {
-		fmt.Fprintf(&b, "  Outcome: %s\n", t.outcome)
+		fmt.Fprintf(&b, "Outcome: %s\n", t.outcome)
 	}
-	if len(t.changes) > 0 {
-		fmt.Fprintf(&b, "  Changes: %s\n", strings.Join(t.changes, ", "))
+	if t.assistant != "" {
+		fmt.Fprintf(&b, "Assistant: %s\n", oneLine(t.assistant, memRecentResChars))
 	}
-	if s := clipRunes(strings.TrimSpace(t.result), memRecentResChars); s != "" {
-		fmt.Fprintf(&b, "  Result: %s\n", s)
-	}
-	if t.rolledBack {
-		b.WriteString("  ROLLED BACK: these file changes were undone and no longer exist on disk. Do not assume they are still in the project.\n")
+	if t.outcome != "completed" {
+		if s := oneLine(t.result, memRecentResChars); s != "" {
+			fmt.Fprintf(&b, "Result: %s\n", s)
+		}
 	}
 	return b.String()
 }
 
 func groupConvTurns(c *Conversation) []convTurn {
 	var turns []convTurn
-	var cur *convTurn
-	flush := func() {
-		if cur != nil && (strings.TrimSpace(cur.user) != "" || cur.outcome != "") {
-			turns = append(turns, *cur)
-		}
-		cur = nil
-	}
 	for _, m := range c.Messages {
 		switch m.Kind {
 		case kindUser:
-			// A user message mid-run (has session id of a started turn and a
-			// current turn already open) is a steer, not a new turn.
-			if cur != nil && m.SessionID != "" && cur.outcome == "" && strings.TrimSpace(cur.user) != "" {
-				cur.steers = append(cur.steers, m.Text)
+			turns = append(turns, convTurn{user: m.Text})
+		case kindModelReply:
+			if len(turns) == 0 || strings.TrimSpace(m.Text) == "" {
 				continue
 			}
-			flush()
-			cur = &convTurn{user: m.Text, sessionID: m.SessionID}
-			for _, a := range m.Attachments {
-				if a.Path != "" {
-					cur.attachments = append(cur.attachments, a.Path)
-				}
+			last := &turns[len(turns)-1]
+			if last.assistant != "" {
+				last.assistant += "\n" + m.Text
+			} else {
+				last.assistant = m.Text
 			}
 		case kindRunFinished:
-			if cur == nil {
-				cur = &convTurn{}
+			if len(turns) == 0 {
+				continue
 			}
-			cur.outcome = m.Outcome
-			cur.result = m.Text
-			if m.SessionID != "" {
-				cur.sessionID = m.SessionID
-			}
-			for _, ch := range m.Changes {
-				cur.changes = append(cur.changes, ch.Status+":"+ch.Path)
-			}
-			flush()
-		case kindNotice:
-			if m.Outcome == "turn_rolled_back" && m.SessionID != "" {
-				for i := range turns {
-					if turns[i].sessionID == m.SessionID {
-						turns[i].rolledBack = true
-					}
-				}
-				if cur != nil && cur.sessionID == m.SessionID {
-					cur.rolledBack = true
-				}
-			}
+			turns[len(turns)-1].outcome = m.Outcome
+			turns[len(turns)-1].result = m.Text
 		}
 	}
-	flush()
 	return turns
 }
 
-func clipRunes(s string, n int) string {
-	if n <= 0 {
+func oneLine(s string, max int) string {
+	return truncateBytes(strings.Join(strings.Fields(s), " "), max)
+}
+
+// truncateBytes cuts at a UTF-8 boundary: transcripts regularly contain
+// Chinese, and slicing at an arbitrary byte used to produce invalid UTF-8 in
+// the handoff sent to the next app.
+func truncateBytes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
 	}
-	return string(runes[:n]) + "..."
+	return s[:cut] + "…"
 }
 
-// compactTurn summarizes one finished run for the work log.
-func compactTurn(userText, outcome, result string, tree *engine.TaskTree) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "User: %s", oneLine(userText, 200))
-	if outcome != "" {
-		fmt.Fprintf(&b, " | Outcome: %s", outcome)
-	}
-	if tree != nil {
-		done, all, _ := tree.GetLeafProgress()
-		fmt.Fprintf(&b, " | Leaves: %d/%d", done, all)
-		if root := tree.GetRoot(); root != nil {
-			if root.ResultSummary != "" {
-				result = root.ResultSummary
-			} else if root.ErrorMsg != "" && result == "" {
-				result = root.ErrorMsg
-			}
-		}
-	}
-	if s := oneLine(result, 240); s != "" {
-		fmt.Fprintf(&b, " | Result: %s", s)
-	}
-	return b.String()
-}
-
-func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if n > 0 && len(s) > n {
-		return s[:n] + "…"
-	}
-	return s
-}
-
-func lastUserText(c *Conversation, sessionID string) string {
+func lastUserText(c *Conversation) string {
 	for i := len(c.Messages) - 1; i >= 0; i-- {
-		m := c.Messages[i]
-		if m.Kind != kindUser {
-			continue
-		}
-		if sessionID == "" || m.SessionID == sessionID {
-			return m.Text
+		if c.Messages[i].Role == "user" {
+			return c.Messages[i].Text
 		}
 	}
 	return ""
-}
-
-func runOutcome(phase string, failed bool) string {
-	switch phase {
-	case "done":
-		return "completed"
-	case "paused":
-		return "paused"
-	case "failed":
-		if failed {
-			return "failed"
-		}
-		return "failed"
-	default:
-		if phase != "" {
-			return phase
-		}
-		return "ended"
-	}
-}
-
-func finishedMessageText(outcome, result string, tree *engine.TaskTree) string {
-	label := map[string]string{
-		"completed": "执行结束：已完成",
-		"paused":    "执行已暂停，可在本对话续跑，或中止后再发新需求",
-		"failed":    "执行结束：失败",
-		"aborted":   "执行已中止",
-	}[outcome]
-	if label == "" {
-		label = "执行结束：" + outcome
-	}
-	var extra []string
-	if tree != nil {
-		done, all, _ := tree.GetLeafProgress()
-		if all > 0 {
-			extra = append(extra, fmt.Sprintf("叶子 %d/%d", done, all))
-		}
-		if root := tree.GetRoot(); root != nil && root.State == models.TaskStateFailed && root.ErrorMsg != "" && result == "" {
-			result = root.ErrorMsg
-		}
-	}
-	if r := oneLine(result, 300); r != "" {
-		extra = append(extra, r)
-	}
-	if len(extra) == 0 {
-		return label + "。"
-	}
-	return label + "。" + strings.Join(extra, "；")
 }

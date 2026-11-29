@@ -1,0 +1,222 @@
+//go:build windows
+
+package gui
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/esrrhs/divvy/pkg/backends"
+)
+
+//go:embed uia.ps1
+var uiaScript string
+
+// psAutomation talks to Windows UI Automation through a small PowerShell
+// helper. PowerShell is present on every supported Windows install; using it
+// keeps divvy free of CGO/com DLL dependencies.
+type psAutomation struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+func newAutomation() (automation, error) { return &psAutomation{}, nil }
+
+func (a *psAutomation) Available(context.Context) error {
+	if _, err := exec.LookPath("powershell.exe"); err != nil {
+		return fmt.Errorf("%w: 未找到 powershell.exe；GUI 驱动依赖 Windows 自带的 UI Automation", backends.ErrUnavailable)
+	}
+	return nil
+}
+
+func (a *psAutomation) scriptPath() (string, error) {
+	a.once.Do(func() {
+		f, err := os.CreateTemp("", "divvy-uia-*.ps1")
+		if err != nil {
+			a.err = err
+			return
+		}
+		name := f.Name()
+		if _, err := f.WriteString(uiaScript); err != nil {
+			_ = f.Close()
+			_ = os.Remove(name)
+			a.err = err
+			return
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(name)
+			a.err = err
+			return
+		}
+		a.path = name
+	})
+	if a.err != nil {
+		return "", fmt.Errorf("prepare uia script: %w", a.err)
+	}
+	return a.path, nil
+}
+
+func (a *psAutomation) run(ctx context.Context, action string, args ...string) ([]byte, error) {
+	script, err := a.scriptPath()
+	if err != nil {
+		return nil, err
+	}
+	full := append([]string{
+		"-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
+		"-File", script, "-Action", action,
+	}, args...)
+	cmd := exec.CommandContext(ctx, "powershell.exe", full...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return nil, fmt.Errorf("uia %s: %v: %s", action, err, backends.Summarize(msg, 400))
+	}
+	out := bytes.TrimSpace(stdout.Bytes())
+	out = bytes.TrimPrefix(out, []byte{0xEF, 0xBB, 0xBF})
+	// The PowerShell helper emits Base64(UTF-8(JSON)) so redirected stdout
+	// cannot mangle non-ASCII UI text. Accept raw JSON too, for older script
+	// copies and simpler debugging runs.
+	if decoded, derr := base64.StdEncoding.DecodeString(string(out)); derr == nil && len(decoded) > 0 {
+		decoded = bytes.TrimSpace(decoded)
+		if len(decoded) > 0 && (decoded[0] == '{' || decoded[0] == '[') {
+			return decoded, nil
+		}
+	}
+	return out, nil
+}
+
+func (a *psAutomation) ListWindows(ctx context.Context) ([]Window, error) {
+	out, err := a.run(ctx, "list")
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	var wins []Window
+	if err := json.Unmarshal(out, &wins); err != nil {
+		var one Window
+		if err2 := json.Unmarshal(out, &one); err2 != nil {
+			return nil, fmt.Errorf("parse window list: %v (%s)", err, backends.Summarize(string(out), 200))
+		}
+		wins = []Window{one}
+	}
+	return wins, nil
+}
+
+func (a *psAutomation) Dump(ctx context.Context, hwnd int64) (*Snapshot, error) {
+	out, err := a.run(ctx, "dump", "-Hwnd", strconv.FormatInt(hwnd, 10))
+	if err != nil {
+		return nil, err
+	}
+	var snap Snapshot
+	if err := json.Unmarshal(out, &snap); err != nil {
+		return nil, fmt.Errorf("parse uia dump: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	snap.Hwnd = hwnd
+	return &snap, nil
+}
+
+func (a *psAutomation) Type(ctx context.Context, hwnd int64, text string, in backends.InputProfile) error {
+	f, err := os.CreateTemp("", "divvy-prompt-*.txt")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	if _, err := f.WriteString(text); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	defer os.Remove(name)
+
+	args := []string{
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-TextFile", name,
+		"-Strategy", in.Strategy,
+		"-AutomationId", in.AutomationID,
+		"-NameRegex", in.NameRegex,
+	}
+	if in.ClickX > 0 && in.ClickY > 0 {
+		args = append(args,
+			"-ClickX", strconv.FormatFloat(in.ClickX, 'f', 4, 64),
+			"-ClickY", strconv.FormatFloat(in.ClickY, 'f', 4, 64),
+		)
+	}
+	out, err := a.run(ctx, "type", args...)
+	if err != nil {
+		return err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return fmt.Errorf("parse type result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		reason := strings.TrimSpace(res.Reason)
+		if reason == "" {
+			reason = "窗口没有接受输入（可能被其他窗口抢了焦点）"
+		}
+		return fmt.Errorf("%s", reason)
+	}
+	return nil
+}
+
+func (a *psAutomation) Submit(ctx context.Context, hwnd int64, in backends.InputProfile) (bool, error) {
+	args := []string{
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-Strategy", in.Strategy,
+		"-AutomationId", in.AutomationID,
+		"-NameRegex", in.NameRegex,
+		"-SubmitKeys", in.SubmitKeys,
+		"-SendButtonRegex", in.SendButton,
+	}
+	if in.ClickX > 0 && in.ClickY > 0 {
+		args = append(args,
+			"-ClickX", strconv.FormatFloat(in.ClickX, 'f', 4, 64),
+			"-ClickY", strconv.FormatFloat(in.ClickY, 'f', 4, 64),
+		)
+	}
+	out, err := a.run(ctx, "submit", args...)
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse submit result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		reason := strings.TrimSpace(res.Reason)
+		if reason == "" {
+			reason = "发送失败（窗口可能不在前台）"
+		}
+		return false, fmt.Errorf("%s", reason)
+	}
+	return true, nil
+}

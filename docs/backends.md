@@ -1,0 +1,234 @@
+# 接管其他 Agent 应用
+
+divvy 只做两件事：**持有上层对话**、**操作底层 Agent 应用的窗口**。它不代理这些应用的 API，也没有自己的模型/任务树/工具循环。
+
+```
+你在 divvy 里对话
+  └─ 当前执行者 qoder：divvy 把请求输入 Qoder 窗口，读取它的输出
+       ├─ 手动切换 → workbuddy：下一轮带上会话摘要
+       └─ qoder 额度用尽 → 按备选链自动切换到 workbuddy，重试本轮
+```
+
+## 快速开始
+
+```bash
+./bin/divvy -workdir ./ws -backend qoder -backend-fallback workbuddy,trae
+```
+
+桌面窗口里（或 `-web` 浏览器）：
+
+1. 「新对话」选项目目录和执行者（auto / qoder / workbuddy / trae / dumate / minimax / 自定义）。
+2. 正常发消息。底层应用在自己的窗口里干活；divvy 只负责输入和读取。
+3. 标题栏的「执行者」下拉框可随时切换（执行中禁用；先中止或等完成）。切换后下一轮自动带上会话摘要。
+4. 当前应用报告额度/套餐用尽时，divvy 按备选链切换并**重试同一轮**；全部失败才报错，对话保留。
+5. 运行中可以点「中止本轮」；外部 Agent 不支持中途插入指令。
+
+## auto 执行者
+
+`auto` 是 divvy 的伪执行者，不是某个应用：
+
+- 新建时按 `workbuddy → trae → dumate → minimax → qoder` 的顺序挑第一个可用的 Agent（Qoder 放最后，避免默认抢占你正在用的编辑器）。
+- 把其余 Agent 自动设为备选链；当前 Agent 不可用或额度/套餐用尽时，自动切到下一个可用者，**保留上层全部消息**，并把摘要和同一轮请求交给它重试。
+- 手动切到具体 Agent 会关闭 auto；再切回 `auto` 会重新开启。
+- 模型不由 divvy 固定：auto 只是“不指定模型”，每个应用继续用它自己的 Auto/默认模型设置。这样不会因为各家模型菜单版本不同而点错。
+
+对话视图里的 `backend_auto: true` 表示自动模式，`backend` 仍是当前真正执行的应用；切换记录在 `backend_switches` 里。
+
+## 两种驱动
+
+| 驱动 | 适用 | 原理 |
+|---|---|---|
+| `gui` | Qoder（Qoder CN）等暴露 UIA 的应用 | Windows UI Automation：读文本树、ValuePattern/发送按钮/剪贴板输入 |
+| `cdp` | WorkBuddy、Trae、DuMate、MiniMax Code | 用 `--remote-debugging-port=<port>` 拉起应用，通过 DevTools Protocol 读写 DOM |
+
+内置执行者：
+
+| 名称 | 驱动 | 端口 | 关键适配 |
+|---|---|---|---|
+| `qoder` | gui | - | Qoder CN（Qt+Chromium 外壳）；自动以 `Chrome_RenderWidgetHostHWND` 子窗口为 UIA 根；输入框支持 ValuePattern；发送走按钮/Enter |
+| `workbuddy` | cdp | 9223 | 助手正文 `.cr-markdown` |
+| `trae` | cdp | 9224 | 目标页 `solo-lite.html`；先点“新建任务”；Enter 发送；正文 `core-finish-card__summary` |
+| `dumate` | cdp | 9225 | 发送按钮 `title="发送"`；首页示例文案用 `replace_draft` 覆盖；正文 `messageWrapper` 内最后一段 markdown |
+| `workbuddy` | cdp | 9223 | 正文根 `[data-assistant-content]`，合并多个 `.cr-markdown`；`iframe.cr-widget-iframe` 图示会截图内联 |
+| `minimax` | cdp | 9226 | 无发送按钮，`submit_key: Enter`；正文 `mavis-answer-flow`；首页常驻“升级套餐”不参与额度判断 |
+
+CDP 模式仍然是“操作界面”：divvy 在页面里聚焦输入框、`Input.insertText` 写请求、点击应用的发送按钮，再读取助手消息容器的文本（WorkBuddy 是 `.cr-markdown`）。不调用任何业务 API。
+
+WorkBuddy 的要求：
+
+- divvy 启动它时会自动带 `--remote-debugging-port=9223`；
+- 如果 WorkBuddy 已经在运行但不是 divvy 拉起的，调试端口不会开，divvy 会报“调试端口没有出现”。先退出 WorkBuddy，再发消息让 divvy 拉起；
+- 调试端口只监听 `127.0.0.1`，但本机进程能连上它；这是 CDP 驱动的前提。
+
+## 适配一个新平台（Surface 接口）
+
+轮次策略（交接摘要、发送、轮询、稳定判定、实时输出、额度、截断）全部在 `pkg/backends/surface.go` 的 `RunTurn` 里；平台只需要实现“操作界面”的原子动作：
+
+```go
+type Surface interface {
+    Open(ctx) error                                  // 启动/连接/等输入框就绪
+    Begin(ctx) (fresh bool, initial Observation, error) // 拍基线；fresh 表示应用没有活动线程
+    Draft(ctx) (string, error)                       // 输入框里尚未发送的文本（读不到返回 ""）
+    Write(ctx, text) error                           // 把完整提示词放进输入框，不提交
+    Submit(ctx) (bool, error)                        // 发送；false = 界面还没准备好，RunTurn 会重试
+    Observe(ctx) (Observation, error)                // 最新回复 / 是否生成中 / UI chrome
+    Close() error
+}
+type Observation struct {
+    Reply  string // 本轮最新的助手文本（Surface 负责剥掉用户 prompt 回显）
+    Busy   bool   // 仍在生成
+    Chrome string // 标题/按钮/aria，用于额度判断
+}
+```
+
+`Begin` 返回的 `initial` 只使用 `Busy`/`Chrome`，用于发送前检查；`Reply` 会被忽略。`RunTurn` 负责：
+
+- 切换/重启时把 `Handoff` 和请求合成一条消息；
+- `Write` 后 `Submit`，发送按钮未就绪会重试 5 次；
+- 按 `poll_millis` 轮询，`settle_seconds` 稳定且 `Busy=false` 才结束；
+- 每次文本变化推 `onUpdate`（上层 UI 的实时输出）；
+- 用 `quota.patterns` 扫“新增回复 + Chrome”，命中就交给服务端切换备选 Agent；
+- 按 `output.max_chars` 截断。
+
+新增平台只需三步：
+
+1. 在 `pkg/backends/<platform>` 实现 `Surface`（可参考 `gui` 的 UI Automation 版和 `cdp` 的 DevTools 版）；
+2. 在 profile 里选一个 `kind`，配置 `launch` / 选择器 / `timing` / `quota`；
+3. 在 `cmd/divvy/main.go` 注册这个 kind 的工厂。
+
+server、Web UI、切换/额度逻辑都不用改。
+
+## 它怎么“操作 app”
+
+`pkg/backends/gui` 在 Windows 上通过 **UI Automation** 驱动窗口，PowerShell 仅作为免 CGO 的 UIA 客户端：
+
+1. **找窗口**：枚举可见顶层窗口，按 `process_names` / `window_title` 匹配；找不到时按 `launch` 里第一个存在的可执行文件启动，最多等 `launch_wait_seconds`。
+2. **读快照**：遍历 UIA 树，收集 Text/Document 可见文本、可编辑控件、按钮名。结果以 Base64(UTF-8) 传回，避免 PowerShell 管道弄乱中文。
+3. **发送前检查**：还有「Stop/停止」按钮就拒绝输入（避免两轮交错）；UI 控件/标题命中额度模式就直接返回额度用尽（不会先往死掉的输入框里打字）。历史对话文字不参与额度判断。
+4. **输入**：优先用 `ValuePattern.SetValue` 直接写输入框——不抢焦点、不碰剪贴板；不支持时回退到“写临时文件 → 剪贴板 → Ctrl+V”，发送前校验前台窗口，抢不到就报错（绝不把按键发给别的窗口）。
+5. **提交**：优先找应用自己的发送按钮（`input.send_button` 正则），用 `InvokePattern` 触发；找不到才按 `{ENTER}`（需要前台）。
+6. **等完成**：每隔 `poll_millis` 读一次文本；新增文本连续 `settle_seconds` 不变、且没有生成中按钮，才算结束。
+7. **取回复**：与发送前快照做最长公共前缀比较，只取新增部分，剥掉用户消息回显；截断到 `max_chars` 后写回上层对话。
+8. **额度检测**：新增文本/标题/按钮命中 `quota.patterns` 就返回 `ErrQuotaExceeded`，由服务端切换备选 Agent。
+
+上层对话始终由 divvy 保存；应用只是执行者，所以切换不会丢上下文。
+
+## 交接
+
+切换（手动或额度自动）后，下一轮发给新应用的提示词是一整条消息：
+
+```
+【divvy 会话接管说明】
+你正在接手一个原先由 qoder 执行的进行中会话，现在由你（workbuddy）继续……
+工作目录：/path/to/ws
+上层对话摘要：……（最近 6 轮完整；更早压缩；按 32KB 预算从近到远保留）
+最近工作日志：……
+完整上层对话记录（只读）：<workdir>/.divvy/handoffs/<conv>.md
+接手要求：工作区里的文件才是事实来源；先检查再动手；不要重复已完成的工作；摘要不够时读完整记录；直接处理本轮请求。
+---
+本轮请求：
+<你刚发的那句话>
+```
+
+交接摘要来自 divvy 自己的消息记录（`pkg/backends/handoff.go` + `conversationMemory`）。长会话不会把最近内容截掉：最近 6 轮永久保留，更早轮次按预算从近到远填充，超出后明确写“最早的 N 轮已省略”。
+
+同时会把**完整未压缩**的上层对话写成 Markdown 到 `<workdir>/.divvy/handoffs/<conv>.md`，并在交接说明里给出绝对路径；该目录自带 `.gitignore`，不会进项目提交。这样摘要被截断、或早期关键决定被省略时，新 Agent 仍能读全文。工作区不可写时回退到 `<datadir>/handoffs/`。
+
+同一个应用连续对话时只发新请求；divvy 重启、窗口换了、或 profile 设了 `always_handoff` 时会重新带上摘要和完整记录路径。
+
+## 内置应用
+
+内置的 `qoder` / `workbuddy` / `trae` / `dumate` / `minimax` 只是常见进程名、窗口标题和安装路径的起点；窗口不存在时 divvy 会按 `launch` 自动启动应用。不同版本/汉化/企业定制可能不同，用配置文件覆盖（`<datadir>/backends.json` 或 `-backends-config`）：
+
+```json
+{
+  "backends": {
+    "qoder": {
+      "process_names": ["Qoder"],
+      "window_title": "(?i)qoder",
+      "launch": ["%LOCALAPPDATA%\\Programs\\Qoder CN\\Qoder CN.exe"],
+      "input": { "strategy": "auto", "click_x": 0.5, "click_y": 0.9 },
+      "output": { "max_chars": 20000 },
+      "timing": {
+        "poll_millis": 1500,
+        "settle_seconds": 8,
+        "min_wait_seconds": 3,
+        "timeout_seconds": 2400
+      },
+      "busy_patterns": ["^(停止|取消|Stop|Cancel)$"],
+      "quota": { "patterns": ["(?i)额度.{0,12}(用完|不足|耗尽)", "(?i)usage limit"] }
+    },
+    "my-agent": {
+      "process_names": ["MyAgent"],
+      "window_title": "(?i)my agent",
+      "launch": ["C:\\Tools\\MyAgent\\MyAgent.exe"],
+      "input": { "strategy": "automation_id", "automation_id": "prompt-input" }
+    },
+    "workbuddy": {
+      "kind": "cdp",
+      "process_names": ["WorkBuddy-app"],
+      "window_title": "(?i)work\\s*buddy",
+      "launch": ["D:\\Program Files\\wb\\WorkBuddy\\WorkBuddy.exe"],
+      "launch_args": ["--remote-debugging-port=9223"],
+      "cdp": {
+        "port": 9223,
+        "composer": "[contenteditable=\"true\"]",
+        "send_button": "button[aria-label=\"发送\"]",
+        "assistant": ".cr-markdown"
+      }
+    }
+  }
+}
+```
+
+| 字段 | 作用 |
+|---|---|
+| `kind` | `gui`（UI Automation，默认）或 `cdp`（DevTools Protocol） |
+| `process_names` | 进程名（不区分大小写） |
+| `window_title` | Go 正则，匹配窗口标题（与进程名是“或”关系） |
+| `launch` | 找不到窗口时依次尝试的可执行文件；支持 `%VAR%` / `$VAR` |
+| `launch_args` | 启动 `launch` 时附加的参数（CDP 模式必须带调试端口） |
+| `always_handoff` | 每轮都带会话摘要（应用经常丢线程时用） |
+| `reply_root` | 整个助手消息的 CSS 选择器；设置后合并其中所有 `assistant` 文本块，避免只取最后一段 |
+| `reply_widget` | 消息里的 iframe/widget 选择器；完成时滚动到可见位置截图并内联为图片，失败则保留文本 |
+| `input.strategy` | `auto`（UIA 找可编辑控件）/ `automation_id` / `click` |
+| `input.automation_id` / `name_regex` | 缩小输入控件范围 |
+| `input.click_x` / `click_y` | 窗口比例坐标（0~1），UIA 找不到输入框时的兜底 |
+| `input.submit_keys` | 键盘回退时发送的按键，默认 `{ENTER}` |
+| `input.send_button` | 发送按钮名正则；命中则用 UIA `Invoke`，不需要前台 |
+| `cdp.port` | DevTools 调试端口 |
+| `cdp.composer` | 输入框 CSS 选择器（默认 `[contenteditable="true"], textarea`） |
+| `cdp.send_button` | 发送按钮 CSS 选择器 |
+| `cdp.assistant` | 助手消息 CSS 选择器；留空则退化为整页文本差分 |
+| `cdp.target_url` | 目标页 URL 正则（应用暴露悬浮按钮等辅助页时用这个锁定真正页面） |
+| `cdp.new_chat_button` | 输入框不可见时先点击的“新建任务”按钮选择器 |
+| `cdp.replace_draft` | 发送前全选并覆盖输入框已有内容（应用预填示例文案时用） |
+| `cdp.submit_key` | 没有发送按钮时用于提交的按键（如 `Enter`） |
+| `output.max_chars` | 写回上层对话的回复上限（默认 20000） |
+| `timing.*` | 轮询 / 稳定判定 / 最短等待 / 单轮超时 / 等应用启动 |
+| `busy_patterns` | 仍处于生成中的按钮名（正则） |
+| `quota.patterns` | 判定“额度用尽”的正则 |
+
+## 平台与边界
+
+- **GUI 驱动目前只支持 Windows 10/11**（Windows PowerShell + UI Automation）。macOS/Linux 可以打开 UI、使用 CDP 执行者，但内置的 Windows 应用路径需要自行配置。
+- 应用需要已登录，且聊天窗口可见；锁屏、最小化到托盘、远程桌面断开时 UI Automation 可能读不到内容。
+- 一个应用窗口 = 一条底层聊天线程。多个 divvy 对话同时用同一个应用会共享上下文；需要隔离时用不同应用实例/分批执行。
+- 应用把自己的工具日志、思考过程也画在窗口里时，读回来的回复会包含这些文本；这是“直接读屏”的代价。
+- 同一工作目录同一时间只允许一个对话执行，divvy 在启动一轮时占用目录锁；另一轮会被拒绝。
+
+## 排障
+
+| 现象 | 处理 |
+|---|---|
+| “不可用：未找到 powershell.exe” | Windows 自带 PowerShell 被裁剪；安装 Windows PowerShell 5.1 |
+| “没有找到 xxx 的窗口” | 先启动应用，或把 `launch` 路径写对；`process_names` 用任务管理器里的进程名 |
+| 回复为空 / 一直不结束 | 调大 `settle_seconds`；确认应用完成时没有持续动画文本；`input` 是否点进了聊天框 |
+| 回复把用户消息也带回来 | 默认会剥掉完全一致的回显；应用截断/改写回显时可在 issue 里给出控件树样例 |
+| 额度切换没触发 | 应用可能只弹了原生对话框；把对话框标题/按钮文字加进 `quota.patterns` |
+| 每轮都被判定额度用尽 | 应用里有常驻的“升级套餐”按钮；把它从 `quota.patterns` 去掉，改成只匹配弹窗文案 |
+| WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：退出 WorkBuddy，让 divvy 带 `--remote-debugging-port=9223` 重新拉起 |
+| CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |
+| 打开的是任务列表/空白页 | 应用先显示列表；配置 `cdp.new_chat_button`（内置 Trae 已配） |
+| 输入框里有示例文案 | 设 `cdp.replace_draft: true`（内置 DuMate/MiniMax 已配） |
+| Qoder 的 UIA 树为空 | divvy 会自动切到 `Chrome_RenderWidgetHostHWND` 渲染子窗口；若仍为空，重启 Qoder 再试 |

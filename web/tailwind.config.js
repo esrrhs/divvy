@@ -4,27 +4,36 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Cursor/GitHub-dark inspired neutral ramp.
+        // Neutral graphite ramp modeled on Cursor's dark editor: no blue
+        // tint in the surfaces, a single restrained blue for focus only.
         ink: {
-          950: '#0a0d12',
-          900: '#0d1117',
-          850: '#11161d',
-          800: '#161b22',
-          750: '#1b222c',
-          700: '#212934',
-          600: '#2d3745',
-          500: '#3b4654',
+          950: '#141414',
+          900: '#181818',
+          850: '#1f1f1f',
+          800: '#232323',
+          750: '#292929',
+          700: '#303030',
+          600: '#3a3a3a',
+          500: '#4a4a4a',
         },
-        line: '#232b36',
+        line: '#2b2b2b',
         brand: {
-          400: '#58a6ff',
-          500: '#388bfd',
-          600: '#1f6feb',
+          400: '#8ab4ff',
+          500: '#6a9bff',
+          600: '#4d8dff',
         },
       },
       fontFamily: {
-        sans: ['-apple-system', 'BlinkMacSystemFont', '"PingFang SC"',
-          '"Microsoft YaHei"', '"Segoe UI"', 'Roboto', 'sans-serif'],
+        sans: [
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI"',
+          '"PingFang SC"',
+          '"Microsoft YaHei"',
+          'Inter',
+          'Roboto',
+          'sans-serif',
+        ],
         mono: ['"SF Mono"', 'Menlo', 'Consolas', '"Liberation Mono"', 'monospace'],
       },
     },

@@ -8,18 +8,24 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/esrrhs/divvy/pkg/tools"
 )
 
+type fsEntry struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Type    string `json:"type"`
+	Mode    uint32 `json:"mode,omitempty"`
+	Escaped bool   `json:"escaped,omitempty"`
+}
+
 // resolveExistingDir requires an already-existing directory and returns its
-// cleaned absolute path. It is used both to open a project and to browse.
-func resolveExistingDir(path string) (string, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
+// cleaned absolute path.
+func resolveExistingDir(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return "", fmt.Errorf("directory path is required")
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(raw)
 	if err != nil {
 		return "", fmt.Errorf("resolve path: %w", err)
 	}
@@ -34,20 +40,15 @@ func resolveExistingDir(path string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("path is not a directory: %s", abs)
 	}
-	// Store the canonical directory so conversation workdirs and sandbox
-	// roots compare equal even when reached through a symlink (macOS
-	// /var -> /private/var, or a symlinked project directory).
 	return canonicalPath(abs), nil
 }
 
 // canonicalPath resolves a path to its absolute, symlink-free form when it
-// exists, and otherwise to its absolute lexical form. Use it whenever paths
-// from different surfaces (UI, CLI, sandbox roots, saved sessions) are
-// compared or used as map keys.
-func canonicalPath(path string) string {
-	abs, err := filepath.Abs(path)
+// exists, and otherwise to its absolute lexical form.
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
 	if err != nil {
-		return path
+		return p
 	}
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		if realAbs, err := filepath.Abs(real); err == nil {
@@ -58,6 +59,7 @@ func canonicalPath(path string) string {
 	return abs
 }
 
+// handleBrowse lists subdirectories for the folder picker.
 func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(r.URL.Query().Get("path"))
 	if raw == "" {
@@ -74,7 +76,6 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-
 	dirEntries, err := os.ReadDir(abs)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cannot list directory: " + err.Error()})
@@ -84,52 +85,27 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	const maxEntries = 500
 	out := make([]fsEntry, 0, len(dirEntries))
 	for _, e := range dirEntries {
-		if tools.IsSkippedName(e.Name()) {
+		if !e.IsDir() && e.Type()&fs.ModeSymlink == 0 {
 			continue
 		}
-		// Dot directories other than skipped names stay visible so a user
-		// can still open a hidden project folder; regular hidden files are
-		// listed but not selectable as a project.
 		full := filepath.Join(abs, e.Name())
-		fe := fsEntry{Name: e.Name(), Path: full}
-		switch {
-		case e.Type()&fs.ModeSymlink != 0:
-			fe.Type = "symlink"
-			if target, err := filepath.EvalSymlinks(full); err == nil {
-				if info, err := os.Stat(target); err == nil && info.IsDir() {
-					fe.Type = "dir"
-					fe.Path = target
-				}
-			} else {
+		fe := fsEntry{Name: e.Name(), Path: full, Type: "dir"}
+		if e.Type()&fs.ModeSymlink != 0 {
+			target, terr := filepath.EvalSymlinks(full)
+			if terr != nil {
 				fe.Escaped = true
-			}
-		case e.IsDir():
-			fe.Type = "dir"
-			if li, err := e.Info(); err == nil {
-				fe.Mode = uint32(li.Mode().Perm())
-			}
-		default:
-			if e.Type().IsRegular() {
-				fe.Type = "file"
-				if li, err := e.Info(); err == nil {
-					fe.Size = li.Size()
-					fe.Mode = uint32(li.Mode().Perm())
-				}
+			} else if info, serr := os.Stat(target); serr != nil || !info.IsDir() {
+				fe.Escaped = true
 			} else {
-				fe.Type = "other"
+				fe.Path = target
 			}
+		}
+		if li, ierr := e.Info(); ierr == nil {
+			fe.Mode = uint32(li.Mode().Perm())
 		}
 		out = append(out, fe)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Type == "dir" && out[j].Type != "dir" {
-			return true
-		}
-		if out[j].Type == "dir" && out[i].Type != "dir" {
-			return false
-		}
-		return out[i].Name < out[j].Name
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	truncated := false
 	if len(out) > maxEntries {
 		out = out[:maxEntries]

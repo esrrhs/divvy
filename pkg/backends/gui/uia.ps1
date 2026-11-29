@@ -1,0 +1,514 @@
+param(
+  [Parameter(Mandatory=$true)][string]$Action,
+  [long]$Hwnd = 0,
+  [string]$TextFile = '',
+  [string]$Strategy = 'auto',
+  [string]$AutomationId = '',
+  [string]$NameRegex = '',
+  [double]$ClickX = -1,
+  [double]$ClickY = -1,
+  [string]$SubmitKeys = '{ENTER}',
+  [string]$SendButtonRegex = '(?i)^(send|submit|send message|发送|发送消息|提交|提交消息)$',
+  [int]$MaxNodes = 6000
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Console]::OutputEncoding
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class DivvyNative {
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    public static IntPtr FindChromeRenderChild(IntPtr parent) {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(parent, (h, l) => {
+            var sb = new StringBuilder(256);
+            GetClassName(h, sb, 256);
+            if (sb.ToString() == "Chrome_RenderWidgetHostHWND") { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+}
+"@
+
+function Write-Result($value) {
+  $json = ConvertTo-Json -InputObject $value -Compress -Depth 8
+  # Windows PowerShell 5.1 does not reliably honor Console.OutputEncoding
+  # when stdout is redirected. Base64 makes the transport ASCII-only; divvy
+  # decodes the UTF-8 JSON on its side.
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  [Console]::Out.Write($b64)
+}
+
+$script:uiaRoot = $null
+
+function Get-Root {
+  if ($script:uiaRoot -ne $null) { return $script:uiaRoot }
+  if ($Hwnd -le 0) { throw 'hwnd required' }
+  # Chromium/Qt shells often keep the web content in a child
+  # Chrome_RenderWidgetHostHWND while the top-level window only exposes the
+  # native frame (Qoder is one). Use the child as the UIA root when present.
+  $target = [IntPtr]$Hwnd
+  $child = [DivvyNative]::FindChromeRenderChild($target)
+  if ($child -ne [IntPtr]::Zero) { $target = $child }
+  $el = [System.Windows.Automation.AutomationElement]::FromHandle($target)
+  if ($null -eq $el) { throw 'window not found' }
+  $script:uiaRoot = $el
+  return $el
+}
+
+function Get-TopTitle {
+  $sb = New-Object System.Text.StringBuilder 512
+  [void][DivvyNative]::GetWindowText([IntPtr]$Hwnd, $sb, 512)
+  return $sb.ToString()
+}
+
+function Get-Children($element) {
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $list = New-Object System.Collections.ArrayList
+  $child = $walker.GetFirstChild($element)
+  while ($null -ne $child) {
+    [void]$list.Add($child)
+    $child = $walker.GetNextSibling($child)
+  }
+  return $list
+}
+
+function Get-WindowBounds {
+  $rect = New-Object 'DivvyNative+RECT'
+  $ok = [DivvyNative]::GetWindowRect([IntPtr]$Hwnd, [ref]$rect)
+  if (-not $ok) { return @(0, 0, 0, 0) }
+  return @(($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top), $rect.Left, $rect.Top)
+}
+
+function Invoke-List {
+  $rows = New-Object System.Collections.ArrayList
+  foreach ($p in Get-Process) {
+    try {
+      $h = $p.MainWindowHandle
+      if ($h -eq 0) { continue }
+      $title = $p.MainWindowTitle
+      if ([string]::IsNullOrWhiteSpace($title)) { continue }
+      $rect = New-Object 'DivvyNative+RECT'
+      $ok = [DivvyNative]::GetWindowRect($h, [ref]$rect)
+      $w = 0
+      $hh = 0
+      if ($ok) {
+        $w = $rect.Right - $rect.Left
+        $hh = $rect.Bottom - $rect.Top
+      }
+      [void]$rows.Add([pscustomobject]@{
+        pid = $p.Id
+        hwnd = $h.ToInt64()
+        title = $title
+        process = $p.ProcessName
+        width = $w
+        height = $hh
+      })
+    } catch { }
+  }
+  Write-Result @($rows)
+}
+
+function Invoke-Dump {
+  $root = Get-Root
+  $texts = New-Object System.Collections.ArrayList
+  $edits = New-Object System.Collections.ArrayList
+  $buttons = New-Object System.Collections.ArrayList
+  $stack = New-Object System.Collections.Stack
+  [void]$stack.Push($root)
+  $count = 0
+  while ($stack.Count -gt 0 -and $count -lt $MaxNodes) {
+    $el = $stack.Pop()
+    $count++
+    try {
+      $cur = $el.Current
+      $ct = $cur.ControlType
+      $name = $cur.Name
+      if ($null -eq $name) { $name = '' }
+      if (($ct -eq [System.Windows.Automation.ControlType]::Text) -or ($ct -eq [System.Windows.Automation.ControlType]::Document)) {
+        $value = ''
+        try {
+          $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+          $value = [string]$vp.Current.Value
+        } catch { }
+        $line = [string]$name
+        if ([string]::IsNullOrWhiteSpace($line) -and -not [string]::IsNullOrWhiteSpace($value)) {
+          $line = $value
+        }
+        if (-not [string]::IsNullOrWhiteSpace($line)) {
+          $line = $line.Trim()
+          if ($line.Length -gt 4000) {
+            $line = $line.Substring($line.Length - 4000)
+          }
+          [void]$texts.Add($line)
+        }
+      } elseif ($ct -eq [System.Windows.Automation.ControlType]::Edit) {
+        $r = $cur.BoundingRectangle
+        [void]$edits.Add([pscustomobject]@{
+          automation_id = [string]$cur.AutomationId
+          name = [string]$name
+          x = [double]$r.X
+          y = [double]$r.Y
+          w = [double]$r.Width
+          h = [double]$r.Height
+          focusable = [bool]$cur.IsKeyboardFocusable
+          enabled = [bool]$cur.IsEnabled
+        })
+      } elseif ($ct -eq [System.Windows.Automation.ControlType]::Button) {
+        if (-not [string]::IsNullOrWhiteSpace($name)) {
+          [void]$buttons.Add($name.Trim())
+        }
+      }
+      $kids = Get-Children $el
+      for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+        [void]$stack.Push($kids[$i])
+      }
+    } catch { }
+  }
+  $title = Get-TopTitle
+  Write-Result ([pscustomobject]@{
+    hwnd = $Hwnd
+    title = $title
+    texts = @($texts)
+    edits = @($edits)
+    buttons = @($buttons)
+  })
+}
+
+function Find-Input($root) {
+  $best = $null
+  $bestScore = -1.0
+  $stack = New-Object System.Collections.Stack
+  [void]$stack.Push($root)
+  $count = 0
+  while ($stack.Count -gt 0 -and $count -lt $MaxNodes) {
+    $el = $stack.Pop()
+    $count++
+    try {
+      $cur = $el.Current
+      $ct = $cur.ControlType
+      $isEditable = ($ct -eq [System.Windows.Automation.ControlType]::Edit) -or ($ct -eq [System.Windows.Automation.ControlType]::Document)
+      if ($isEditable -and $cur.IsKeyboardFocusable -and $cur.IsEnabled) {
+        $id = [string]$cur.AutomationId
+        $nm = [string]$cur.Name
+        $match = $true
+        if ($AutomationId -ne '') {
+          $match = ($id -eq $AutomationId)
+        } elseif ($NameRegex -ne '') {
+          $match = ($nm -match $NameRegex)
+        }
+        if ($match) {
+          $r = $cur.BoundingRectangle
+          # The chat composer is normally the lowest, widest editable
+          # control; a page-level Document sits above it.
+          $score = [double]$r.Y + ([double]$r.Width / 10000.0)
+          if ($null -eq $best -or $score -gt $bestScore) {
+            $best = $el
+            $bestScore = $score
+          }
+        }
+      }
+      $kids = Get-Children $el
+      for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+        [void]$stack.Push($kids[$i])
+      }
+    } catch { }
+  }
+  return $best
+}
+
+function Ensure-Foreground {
+  for ($i = 0; $i -lt 3; $i++) {
+    try {
+      $fg = [DivvyNative]::GetForegroundWindow()
+      $fgPid = 0
+      $fgThread = [DivvyNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+      $myThread = [DivvyNative]::GetCurrentThreadId()
+      if ($fgThread -ne 0 -and $fgThread -ne $myThread) {
+        [void][DivvyNative]::AttachThreadInput($myThread, $fgThread, $true)
+      }
+      [void][DivvyNative]::ShowWindow([IntPtr]$Hwnd, 9)
+      [void][DivvyNative]::SetForegroundWindow([IntPtr]$Hwnd)
+      if ($fgThread -ne 0 -and $fgThread -ne $myThread) {
+        [void][DivvyNative]::AttachThreadInput($myThread, $fgThread, $false)
+      }
+    } catch { }
+    Start-Sleep -Milliseconds 300
+    try {
+      $fg = [DivvyNative]::GetForegroundWindow()
+      if ($fg -eq [IntPtr]$Hwnd) { return $true }
+      if ([DivvyNative]::GetAncestor($fg, 2) -eq [IntPtr]$Hwnd) { return $true }
+    } catch { }
+  }
+  return $false
+}
+
+function Find-SendButton($root) {
+  # Prefer the lowest matching button: chat composers sit at the bottom and
+  # conversation/toolbar actions ("提交" etc.) must not be clicked by mistake.
+  $best = $null
+  $bestY = $null
+  $stack = New-Object System.Collections.Stack
+  [void]$stack.Push($root)
+  $count = 0
+  while ($stack.Count -gt 0 -and $count -lt $MaxNodes) {
+    $el = $stack.Pop()
+    $count++
+    try {
+      $cur = $el.Current
+      if ($cur.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        $nm = [string]$cur.Name
+        if ($cur.IsEnabled -and -not [string]::IsNullOrWhiteSpace($nm) -and $nm -match $SendButtonRegex) {
+          $y = $null
+          try { $y = [double]$cur.BoundingRectangle.Y } catch { }
+          if ($null -eq $best -or ($null -ne $y -and ($null -eq $bestY -or $y -gt $bestY))) {
+            $best = $el
+            $bestY = $y
+          }
+        }
+      }
+      $kids = Get-Children $el
+      for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+        [void]$stack.Push($kids[$i])
+      }
+    } catch { }
+  }
+  return $best
+}
+
+function Invoke-ClickAt([double]$fx, [double]$fy) {
+  $b = Get-WindowBounds
+  $w = $b[0]
+  $h = $b[1]
+  $left = $b[2]
+  $top = $b[3]
+  if ($w -le 0 -or $h -le 0) { return $false }
+  $x = [int]($left + $w * $fx)
+  $y = [int]($top + $h * $fy)
+  [void][DivvyNative]::SetCursorPos($x, $y)
+  [DivvyNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [DivvyNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 200
+  return $true
+}
+
+function Invoke-Focus {
+  $root = Get-Root
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
+  $best = Find-Input $root
+  if ($null -eq $best) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no focusable editable control found' })
+    return
+  }
+  try { $best.SetFocus() } catch { }
+  Start-Sleep -Milliseconds 150
+  Write-Result ([pscustomobject]@{ ok = $true; automation_id = [string]$best.Current.AutomationId; name = [string]$best.Current.Name })
+}
+
+function Invoke-Click {
+  $root = Get-Root
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
+  $fx = $ClickX
+  $fy = $ClickY
+  if ($fx -lt 0) { $fx = 0.5 }
+  if ($fy -lt 0) { $fy = 0.88 }
+  $ok = Invoke-ClickAt $fx $fy
+  Write-Result ([pscustomobject]@{ ok = $ok })
+}
+
+function Invoke-Type {
+  if (-not (Test-Path -LiteralPath $TextFile)) { throw 'text file missing' }
+  $text = [System.IO.File]::ReadAllText($TextFile, [System.Text.Encoding]::UTF8)
+  if ([string]::IsNullOrEmpty($text)) { throw 'prompt is empty' }
+  $root = Get-Root
+  $inputEl = $null
+  if ($Strategy -ne 'click') {
+    $inputEl = Find-Input $root
+  }
+
+  # Preferred path: set the value through UI Automation. This does not need
+  # keyboard focus and does not overwrite the user's clipboard.
+  $setValue = $false
+  if ($null -ne $inputEl) {
+    try {
+      $vp = $inputEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      if (-not $vp.Current.IsReadOnly) {
+        $vp.SetValue($text)
+        Start-Sleep -Milliseconds 200
+        $now = [string]$vp.Current.Value
+        $probe = $text
+        if ($probe.Length -gt 24) { $probe = $probe.Substring(0, 24) }
+        if ($now -and $now.Contains($probe)) {
+          $setValue = $true
+        } else {
+          # Do not leave a half-written composer behind; fall back cleanly.
+          try { $vp.SetValue('') } catch { }
+        }
+      }
+    } catch { }
+  }
+  if ($setValue) {
+    Write-Result ([pscustomobject]@{ ok = $true; focused = $false; set_value = $true; chars = $text.Length })
+    return
+  }
+
+  # Clipboard fallback: focus (or click) the input and paste, without
+  # submitting. Guarded by a real foreground check so a failed activation can
+  # never type into another application.
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
+    return
+  }
+  $focused = $false
+  if ($null -ne $inputEl) {
+    try {
+      $inputEl.SetFocus()
+      $focused = $true
+      Start-Sleep -Milliseconds 150
+    } catch { }
+  }
+  if (-not $focused -and $ClickX -ge 0 -and $ClickY -ge 0) {
+    $focused = Invoke-ClickAt $ClickX $ClickY
+  }
+  if (-not $focused) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no editable input found and click fallback failed' })
+    return
+  }
+  $set = $false
+  for ($i = 0; $i -lt 4 -and -not $set; $i++) {
+    try {
+      [System.Windows.Forms.Clipboard]::SetText($text)
+      $set = $true
+    } catch {
+      Start-Sleep -Milliseconds 200
+    }
+  }
+  if (-not $set) { throw 'clipboard is busy' }
+  Start-Sleep -Milliseconds 120
+  [System.Windows.Forms.SendKeys]::SendWait('^v')
+  Write-Result ([pscustomobject]@{ ok = $true; focused = $true; set_value = $false; chars = $text.Length })
+}
+
+function Invoke-Submit {
+  $root = Get-Root
+  # Prefer the app's own send button; no foreground needed.
+  $button = Find-SendButton $root
+  if ($null -ne $button) {
+    try {
+      $ip = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+      $ip.Invoke()
+      Write-Result ([pscustomobject]@{ ok = $true; invoked = $true })
+      return
+    } catch {
+      try {
+        $legacy = $button.GetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern)
+        $legacy.DoDefaultAction()
+        Write-Result ([pscustomobject]@{ ok = $true; invoked = $true })
+        return
+      } catch { }
+    }
+  }
+  if ($SubmitKeys -eq '') {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no send button and no submit keys configured' })
+    return
+  }
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
+    return
+  }
+  $inputEl = $null
+  if ($Strategy -ne 'click') {
+    $inputEl = Find-Input $root
+  }
+  $focused = $false
+  if ($null -ne $inputEl) {
+    try {
+      $inputEl.SetFocus()
+      $focused = $true
+      Start-Sleep -Milliseconds 120
+    } catch { }
+  }
+  if (-not $focused -and $ClickX -ge 0 -and $ClickY -ge 0) {
+    $focused = Invoke-ClickAt $ClickX $ClickY
+  }
+  if (-not $focused) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no editable input found to submit' })
+    return
+  }
+  [System.Windows.Forms.SendKeys]::SendWait($SubmitKeys)
+  Write-Result ([pscustomobject]@{ ok = $true; invoked = $false })
+}
+
+function Invoke-Probe {
+  $root = Get-Root
+  $inputEl = Find-Input $root
+  $input = $null
+  if ($null -ne $inputEl) {
+    $vpOk = $false
+    $ro = $true
+    try {
+      $vp = $inputEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      $vpOk = $true
+      $ro = [bool]$vp.Current.IsReadOnly
+    } catch { }
+    $input = [pscustomobject]@{
+      automation_id = [string]$inputEl.Current.AutomationId
+      name = [string]$inputEl.Current.Name
+      value_pattern = $vpOk
+      readonly = $ro
+    }
+  }
+  $button = Find-SendButton $root
+  $btn = $null
+  if ($null -ne $button) {
+    $btn = [pscustomobject]@{ name = [string]$button.Current.Name }
+  }
+  Write-Result ([pscustomobject]@{ hwnd = $Hwnd; input = $input; send_button = $btn })
+}
+
+try {
+  switch ($Action) {
+    'list' { Invoke-List }
+    'dump' { Invoke-Dump }
+    'focus' { Invoke-Focus }
+    'click' { Invoke-Click }
+    'type' { Invoke-Type }
+    'submit' { Invoke-Submit }
+    'probe' { Invoke-Probe }
+    default { throw "unknown action: $Action" }
+  }
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}

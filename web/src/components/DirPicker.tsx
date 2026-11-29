@@ -39,21 +39,21 @@ export function DirPicker({
   }, [])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[1px]">
-      <div className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-line bg-ink-850 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6">
+      <div className="flex max-h-[80vh] w-full max-w-[540px] flex-col overflow-hidden rounded-xl border border-line bg-ink-850 shadow-2xl">
         <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-          <FolderIcon width={14} height={14} className="text-slate-400" />
-          <h3 className="text-[13px] font-semibold text-slate-200">选择项目目录</h3>
-          <button onClick={onClose} className="ml-auto text-slate-500 hover:text-slate-300" aria-label="关闭">
-            <XIcon width={14} height={14} />
+          <FolderIcon width={14} height={14} className="text-[#8a8a8a]" />
+          <h3 className="text-[12px] font-medium text-[#e6e6e6]">选择项目目录</h3>
+          <button onClick={onClose} className="icon-btn ml-auto h-7 w-7" aria-label="关闭">
+            <XIcon width={13} height={13} />
           </button>
         </div>
-        <div className="border-b border-line px-4 py-2 font-mono text-[11.5px] text-slate-400">
+        <div className="border-b border-line px-4 py-2 font-mono text-[11px] text-[#9a9a9a]">
           {path}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {loading ? (
-            <p className="flex items-center gap-2 px-2 py-3 text-[12px] text-slate-500">
+            <p className="flex items-center gap-2 px-2 py-3 text-[11.5px] text-[#7a7a7a]">
               <SpinnerIcon width={12} height={12} />
               读取目录…
             </p>
@@ -66,10 +66,10 @@ export function DirPicker({
               {parent ? (
                 <li>
                   <button
-                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] text-slate-300 hover:bg-ink-800"
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-[#c9c9c9] transition hover:bg-ink-800"
                     onClick={() => void load(parent)}
                   >
-                    <FolderIcon width={13} height={13} className="text-slate-500" />
+                    <FolderIcon width={13} height={13} className="text-[#6f6f6f]" />
                     ..
                   </button>
                 </li>
@@ -77,16 +77,16 @@ export function DirPicker({
               {entries.filter((e) => e.type === 'dir').map((e) => (
                 <li key={e.path}>
                   <button
-                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12.5px] text-slate-300 hover:bg-ink-800"
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-[#c9c9c9] transition hover:bg-ink-800"
                     onClick={() => void load(e.path)}
                   >
-                    <FolderIcon width={13} height={13} className="text-slate-500" />
+                    <FolderIcon width={13} height={13} className="text-[#6f6f6f]" />
                     {e.name}
                   </button>
                 </li>
               ))}
               {entries.filter((e) => e.type === 'dir').length === 0 && (
-                <li className="px-2 py-3 text-[12px] text-slate-600">此目录下没有子文件夹。</li>
+                <li className="px-2 py-3 text-[11.5px] text-[#6f6f6f]">此目录下没有子文件夹。</li>
               )}
             </ul>
           )}

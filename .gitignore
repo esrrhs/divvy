@@ -4,9 +4,8 @@ bin/
 *.test
 /divvy
 
-# Local session storage
+# Local data (legacy default data dirs)
 .divvy/
-# legacy data-dir name from before the project rename
 .go_llm_engine/
 
 # Local workspaces
@@ -14,12 +13,5 @@ ws/
 workspace/
 ws_*/
 
-# Editor / agent local state (session memory, scratch files)
+# Editor / agent local state
 .workbuddy/
-
-# Benchmark runs (divvy-bench): workspaces are kept on purpose so a failed
-# goal can be dissected with git diff, but they must not show up as untracked.
-bench-runs/
-
-# Benchmark binary built from cmd/bench (go build -o bench ./cmd/bench)
-/bench

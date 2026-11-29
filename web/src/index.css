@@ -10,21 +10,30 @@
   }
 
   body {
-    @apply bg-ink-900 text-slate-300 font-sans text-[13px] antialiased;
+    @apply bg-ink-900 font-sans text-[13px] text-[#c9c9c9] antialiased;
     margin: 0;
+    font-feature-settings: 'ss01', 'cv01';
+  }
+
+  ::selection {
+    background: #264f78;
+    color: #fff;
   }
 
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-thumb {
-    @apply bg-ink-600/60 rounded-full;
+    background: #333333;
+    border-radius: 999px;
     border: 2px solid transparent;
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-ink-500/70;
+    background: #454545;
+    border: 2px solid transparent;
+    background-clip: padding-box;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
@@ -33,28 +42,171 @@
 
 @layer components {
   .input {
-    @apply w-full rounded-md border border-line bg-ink-950/60 px-2.5 py-1.5 text-slate-200
-      placeholder:text-slate-600 outline-none transition
-      focus:border-brand-600 focus:ring-1 focus:ring-brand-600/40
-      disabled:opacity-50;
+    @apply w-full rounded-md border border-line bg-ink-950 px-2.5 py-1.5 text-[12.5px] text-[#d4d4d4]
+      placeholder:text-[#5c5c5c] outline-none transition
+      focus:border-ink-600 disabled:opacity-50;
   }
 
   .label {
-    @apply mb-1 block text-[11px] font-medium uppercase tracking-wider text-slate-500;
+    @apply mb-1 block text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#7a7a7a];
   }
 
   .btn {
     @apply inline-flex select-none items-center justify-center gap-1.5 rounded-md border border-line
-      px-3 py-1.5 text-[13px] font-medium transition
+      bg-ink-800 px-3 py-1.5 text-[12.5px] font-medium text-[#d4d4d4] transition
+      hover:border-ink-600 hover:bg-ink-750
       disabled:cursor-not-allowed disabled:opacity-40;
   }
   .btn-primary {
-    @apply btn border-brand-600 bg-brand-600 text-white hover:bg-brand-500;
+    @apply btn border-[#3a3a3a] bg-[#e6e6e6] text-[#141414] hover:border-white hover:bg-white;
   }
   .btn-ghost {
-    @apply btn bg-ink-800/60 text-slate-300 hover:border-ink-500 hover:bg-ink-750;
+    @apply btn border-transparent bg-transparent text-[#a8a8a8] hover:border-line hover:bg-ink-800 hover:text-[#e6e6e6];
+  }
+  .icon-btn {
+    @apply inline-flex h-7 w-7 items-center justify-center rounded-md text-[#9a9a9a] transition
+      hover:bg-ink-750 hover:text-[#e6e6e6] disabled:cursor-not-allowed disabled:opacity-40;
   }
   .panel {
     @apply border-line bg-ink-850;
+  }
+}
+
+@layer components {
+  .divvy-rich {
+    @apply text-[13px] leading-[1.7] text-[#d6d6d6];
+    overflow-wrap: anywhere;
+  }
+  .divvy-rich > :first-child {
+    margin-top: 0;
+  }
+  .divvy-rich p {
+    margin: 0 0 10px;
+  }
+  .divvy-rich h1,
+  .divvy-rich h2,
+  .divvy-rich h3,
+  .divvy-rich h4 {
+    margin: 16px 0 8px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: #f0f0f0;
+  }
+  .divvy-rich h1 {
+    font-size: 17px;
+  }
+  .divvy-rich h2 {
+    font-size: 15px;
+  }
+  .divvy-rich h3,
+  .divvy-rich h4 {
+    font-size: 13.5px;
+  }
+  .divvy-rich ul,
+  .divvy-rich ol {
+    margin: 0 0 10px;
+    padding-left: 1.4em;
+  }
+  .divvy-rich ul {
+    list-style: disc;
+  }
+  .divvy-rich ol {
+    list-style: decimal;
+  }
+  .divvy-rich li {
+    margin: 3px 0;
+  }
+  .divvy-rich li > p {
+    margin: 0 0 4px;
+  }
+  .divvy-rich strong {
+    font-weight: 600;
+    color: #f2f2f2;
+  }
+  .divvy-rich a {
+    color: #8ab4f8;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .divvy-rich code {
+    border-radius: 4px;
+    background: #1c1c1c;
+    padding: 1px 5px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px;
+    color: #e0e0e0;
+  }
+  .divvy-rich pre {
+    margin: 10px 0;
+    overflow-x: auto;
+    border: 1px solid #2a2a2a;
+    border-radius: 8px;
+    background: #0d0d0d;
+    padding: 10px 12px;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .divvy-rich pre code {
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
+  }
+  .divvy-rich table {
+    margin: 8px 0;
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .divvy-rich th,
+  .divvy-rich td {
+    border: 1px solid #2e2e2e;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+  }
+  .divvy-rich th {
+    background: #1b1b1b;
+    font-weight: 600;
+    color: #e6e6e6;
+  }
+  .divvy-rich blockquote {
+    margin: 10px 0;
+    border-left: 2px solid #3a3a3a;
+    padding-left: 10px;
+    color: #a8a8a8;
+  }
+  .divvy-rich hr {
+    margin: 16px 0;
+    border: 0;
+    border-top: 1px solid #2a2a2a;
+  }
+  .divvy-rich img {
+    max-width: 100%;
+    height: auto;
+    margin: 8px 0;
+    border-radius: 8px;
+  }
+  .divvy-rich .cr-table-block__scroller,
+  .divvy-rich [class*='table-block'] {
+    overflow-x: auto;
+  }
+  .divvy-rich .divvy-widget {
+    margin: 12px 0;
+    overflow: hidden;
+    border: 1px solid #2a2a2a;
+    border-radius: 10px;
+    background: #0f0f0f;
+  }
+  .divvy-rich .divvy-widget img {
+    display: block;
+    width: 100%;
+    margin: 0;
+    border-radius: 0;
+  }
+  .divvy-rich .divvy-widget--missing {
+    padding: 12px;
+    font-size: 12px;
+    color: #8a8a8a;
   }
 }

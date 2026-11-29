@@ -9,8 +9,8 @@ run:
   timeout: 5m
 
 linters:
-  # Start from the standard set, then add the checks that catch real bugs in an
-  # engine built around goroutines, shared state and unchecked errors.
+  # Start from the standard set, then add the checks that catch real bugs in a
+  # proxy built around goroutines, shared state and unchecked errors.
   default: standard
   enable:
     - errcheck

@@ -1,7 +1,6 @@
-// Package server hosts the local (loopback) divvy web API and SSE streams.
-// It uses only the standard library: startup-token auth plus a Host
-// allowlist defend against drive-by CSRF and DNS rebinding from another
-// page open in the same browser.
+// Package server hosts the loopback HTTP API and the embedded UI for the
+// divvy agent proxy. It has no in-house LLM loop: conversations are always
+// executed by an external agent app through pkg/backends.
 package server
 
 import (
@@ -10,62 +9,43 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
-	"net/url"
+	"path"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/esrrhs/divvy/pkg/agent"
-	"github.com/esrrhs/divvy/pkg/llm"
+	"github.com/esrrhs/divvy/pkg/backends"
 )
 
-// defaultHeartbeat is the SSE keep-alive interval. Browsers/proxies often
-// idle-drop silent streams around 30s; 15s stays comfortably below that.
-const defaultHeartbeat = 15 * time.Second
-
-// Server is the loopback HTTP surface for one RunManager.
+// Server is the loopback HTTP surface for one divvy process.
 type Server struct {
-	mgr     *agent.RunManager
 	dataDir string
 	workdir string
 	token   string
 	static  fs.FS
 
-	heartbeat time.Duration
-	logf      func(format string, args ...any)
-	addr      string
+	logf func(format string, args ...any)
+	addr string
 
-	// apiKeys holds per-conversation API keys in process memory only.
-	// sessionConv maps a live/recent session id back to its conversation.
-	mu             sync.Mutex
-	apiKeys        map[string]string
-	sessionConv    map[string]string
-	snaps          map[string][]snapFile
-	watchDone      map[string]chan struct{}
-	skipQueue      map[string]bool
-	steerWait      map[string]chan struct{}
-	queuedAfterRun map[string]*QueuedTurn
+	backends         *backends.Registry
+	defaultBackend   string
+	defaultFallbacks []string
 
-	// newClient builds the LLM client for a session. The default talks to
-	// the configured OpenAI-compatible endpoint; tests inject scripted
-	// clients through WithClientFactory.
-	newClient func(cfg agent.Config) llm.Client
+	mu           sync.Mutex
+	runs         map[string]*backendRun
+	workdirLocks map[string]string // canonical workdir -> conversation id
 }
 
-// Option customizes a Server (tests and the future -serve wiring use it).
+// Option customizes a Server.
 type Option func(*Server)
 
 // WithToken pins the startup token instead of generating one (tests).
 func WithToken(token string) Option {
 	return func(s *Server) { s.token = token }
-}
-
-// WithHeartbeat overrides the SSE heartbeat interval (tests).
-func WithHeartbeat(d time.Duration) Option {
-	return func(s *Server) { s.heartbeat = d }
 }
 
 // WithStatic serves built frontend assets instead of the placeholder page.
@@ -78,57 +58,54 @@ func WithLogger(f func(format string, args ...any)) Option {
 	return func(s *Server) { s.logf = f }
 }
 
-// WithWorkdir sets the default workspace for new sessions and the file API
-// when a request does not name a session.
+// WithWorkdir sets the default directory shown by the folder picker.
 func WithWorkdir(dir string) Option {
 	return func(s *Server) { s.workdir = dir }
 }
 
-// WithClientFactory overrides LLM client construction (tests use scripted
-// clients instead of a real OpenAI-compatible endpoint).
-func WithClientFactory(f func(cfg agent.Config) llm.Client) Option {
-	return func(s *Server) { s.newClient = f }
+// WithBackends installs the external agent registry plus defaults for new
+// conversations.
+func WithBackends(reg *backends.Registry, defaultBackend string, fallback []string) Option {
+	return func(s *Server) {
+		if reg != nil {
+			s.backends = reg
+		}
+		s.defaultBackend = strings.ToLower(strings.TrimSpace(defaultBackend))
+		s.defaultFallbacks = append([]string(nil), fallback...)
+	}
 }
 
-// New creates a server over the run manager. dataDir is the sessions storage
-// root used to replay/open sessions that are not currently live.
-func New(mgr *agent.RunManager, dataDir string, opts ...Option) (*Server, error) {
-	if mgr == nil {
-		return nil, fmt.Errorf("server requires a run manager")
+// New creates a server. dataDir is the conversation storage root.
+func New(dataDir string, opts ...Option) (*Server, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil, fmt.Errorf("server requires a data directory")
 	}
 	token, err := generateToken()
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{
-		mgr:            mgr,
-		dataDir:        dataDir,
-		workdir:        ".",
-		token:          token,
-		static:         defaultStaticFS(),
-		heartbeat:      defaultHeartbeat,
-		logf:           func(string, ...any) {},
-		newClient:      newLLMClient,
-		apiKeys:        map[string]string{},
-		sessionConv:    map[string]string{},
-		snaps:          map[string][]snapFile{},
-		watchDone:      map[string]chan struct{}{},
-		skipQueue:      map[string]bool{},
-		steerWait:      map[string]chan struct{}{},
-		queuedAfterRun: map[string]*QueuedTurn{},
+		dataDir:      dataDir,
+		workdir:      ".",
+		token:        token,
+		static:       defaultStaticFS(),
+		logf:         func(string, ...any) {},
+		backends:     backends.NewRegistry(nil, nil),
+		runs:         map[string]*backendRun{},
+		workdirLocks: map[string]string{},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.recoverAllRollbackJournals()
 	return s, nil
 }
 
 // Token returns the random URL token required by every /api request.
 func (s *Server) Token() string { return s.token }
 
-// generateToken mints 24 random bytes in URL-safe form (~32 chars): long
-// enough that brute-forcing the loopback port is infeasible.
+// Addr returns the listening address after Start.
+func (s *Server) Addr() string { return s.addr }
+
 func generateToken() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -137,61 +114,45 @@ func generateToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// Handler builds the middleware-warmed router: Host allowlist first (a
-// rebinding page must be rejected before anything else), then token auth on
-// /api, then routing.
+// Handler builds the router: Host allowlist first, then token auth on /api.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
-	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
-	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
-	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
-	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
-	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleEvents)
-	mux.HandleFunc("GET /api/sessions/{id}/log", s.handleSessionLog)
-	mux.HandleFunc("POST /api/sessions/{id}/resume", s.handleResumeSession)
-	mux.HandleFunc("POST /api/sessions/{id}/plan/approve", s.handlePlanApprove)
-	mux.HandleFunc("POST /api/sessions/{id}/plan/adjust", s.handlePlanAdjust)
-	mux.HandleFunc("POST /api/sessions/{id}/abort", s.handleAbort)
-	mux.HandleFunc("POST /api/sessions/{id}/pause", s.handlePause)
-	mux.HandleFunc("POST /api/sessions/{id}/redo", s.handleRedo)
-	mux.HandleFunc("POST /api/sessions/{id}/add", s.handleAdd)
-	mux.HandleFunc("POST /api/sessions/{id}/answer", s.handleAnswer)
-	mux.HandleFunc("GET /api/sessions/{id}/approvals/{leafID}", s.handleGetApproval)
-	mux.HandleFunc("POST /api/sessions/{id}/approvals/{leafID}", s.handleDecideApproval)
-	mux.HandleFunc("GET /api/fs/list", s.handleFSList)
-	mux.HandleFunc("GET /api/fs/file", s.handleFSFile)
-	mux.HandleFunc("PUT /api/fs/file", s.handleFSWrite)
-	mux.HandleFunc("GET /api/fs/search", s.handleFSSearch)
-	mux.HandleFunc("GET /api/browse", s.handleBrowse)
+	mux.HandleFunc("GET /api/backends", s.handleListBackends)
 	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	mux.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
 	mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.handlePostMessage)
-	mux.HandleFunc("POST /api/conversations/{id}/key", s.handleSetConversationKey)
-	mux.HandleFunc("POST /api/conversations/{id}/resume", s.handleResumeConversation)
-	mux.HandleFunc("DELETE /api/conversations/{id}/queue", s.handleCancelQueue)
-	mux.HandleFunc("DELETE /api/conversations/{id}/steer", s.handleCancelSteer)
-	mux.HandleFunc("GET /api/conversations/{id}/files", s.handleConversationFiles)
-	mux.HandleFunc("GET /api/conversations/{id}/turns/{sessionId}/changes", s.handleTurnChanges)
-	mux.HandleFunc("POST /api/conversations/{id}/turns/{sessionId}/changes", s.handleApplyTurnHunks)
-	mux.HandleFunc("POST /api/conversations/{id}/turns/{sessionId}/rollback", s.handleRollbackTurn)
-	mux.HandleFunc("POST /api/conversations/{id}/rollback/recover", s.handleRecoverRollback)
-	mux.HandleFunc("POST /api/conversations/{id}/ai-edit", s.handleAiEdit)
-	mux.HandleFunc("POST /api/conversations/{id}/ai-edit/apply", s.handleAiEditApply)
-	mux.HandleFunc("POST /api/conversations/{id}/ai-edit/undo", s.handleAiEditUndo)
-
-	// Static frontend (or placeholder) for everything else, including SPA
-	// client routes, with unknown paths falling back to index.html.
+	mux.HandleFunc("POST /api/conversations/{id}/backend", s.handleSetConversationBackend)
+	mux.HandleFunc("POST /api/conversations/{id}/abort", s.handleAbortConversation)
+	mux.HandleFunc("GET /api/browse", s.handleBrowse)
 	mux.HandleFunc("/", s.handleStatic)
-
 	return s.hostGuard(s.tokenGuard(mux))
 }
 
-// hostAllowlist is the DNS-rebinding defense: only loopback Host headers
-// reach the app, so a malicious page that points its domain at 127.0.0.1
-// cannot ride the browser's ambient request capabilities into the API.
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Start listens on 127.0.0.1:port (0 picks a free port) and serves until the
+// returned server is shut down.
+func (s *Server) Start(port int) (*http.Server, string, error) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return nil, "", err
+	}
+	s.addr = ln.Addr().String()
+	url := fmt.Sprintf("http://%s/?token=%s", s.addr, s.token)
+	srv := &http.Server{Handler: s.Handler()}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			s.logf("http server: %v", err)
+		}
+	}()
+	return srv, url, nil
+}
+
 func hostAllowlist(host string) bool {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -220,9 +181,6 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 	})
 }
 
-// tokenGuard enforces the startup token on every /api request. Static assets
-// stay reachable without it so the shell can load the page (the token rides
-// in its first API calls instead).
 func (s *Server) tokenGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -245,77 +203,54 @@ func (s *Server) tokenGuard(next http.Handler) http.Handler {
 }
 
 func bearerToken(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if h == "" {
-		return ""
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:])
 	}
-	v, ok := strings.CutPrefix(h, "Bearer ")
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(v)
-}
-
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"active_sessions": len(s.mgr.ActiveSessions()),
-		"heartbeat_secs":  int(s.heartbeat.Seconds()),
-	})
+	return ""
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-		return
-	}
-	name := strings.TrimPrefix(r.URL.Path, "/")
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if name == "" {
 		name = "index.html"
 	}
-	if data, err := fs.ReadFile(s.static, name); err == nil {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, name, time.Time{}, strings.NewReader(string(data)))
-		return
-	}
-	// SPA fallback: unknown non-asset path renders the app shell.
-	if data, err := fs.ReadFile(s.static, "index.html"); err == nil {
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(data)
-		return
-	}
-	http.NotFound(w, r)
-}
-
-// Start binds 127.0.0.1:port (0 = kernel-assigned) and serves in the
-// background. The returned *http.Server is used by the caller for graceful
-// Shutdown; the URL includes the token for one-click local access.
-func (s *Server) Start(port int) (*http.Server, string, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	data, err := fs.ReadFile(s.static, name)
 	if err != nil {
-		return nil, "", fmt.Errorf("bind loopback: %w", err)
-	}
-	srv := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	s.addr = ln.Addr().String()
-	go func() {
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			s.logf("http serve: %v", err)
+		// SPA fallback for unknown client paths.
+		data, err = fs.ReadFile(s.static, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
 		}
-	}()
-	accessURL := "http://" + s.addr + "/?token=" + url.QueryEscape(s.token)
-	return srv, accessURL, nil
+		name = "index.html"
+	}
+	ct := mime.TypeByExtension(path.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.Header().Set("Content-Type", ct)
+	_, _ = w.Write(data)
 }
-
-// Addr reports the actual listener address ("127.0.0.1:port") once Start
-// has bound it.
-func (s *Server) Addr() string { return s.addr }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeBody(r *http.Request, dst any) error {
+	defer func() { _ = r.Body.Close() }()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
 }
