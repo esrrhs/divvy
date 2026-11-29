@@ -19,6 +19,8 @@ web/                 React UI；构建产物 web/dist 被 go:embed 进二进制
 ## 一次对话的生命周期
 
 ```
+GET /api/settings                 读取 divvy 设置（目前是 Goal 最大轮数）
+PUT /api/settings                 更新设置（goal_max_rounds，1..200）
 POST /api/directories             确保工作目录存在（不存在则创建，父目录需存在）
 POST /api/conversations           创建对话：workdir + 执行者 + 备选链（目录必须存在）
 POST /api/conversations/{id}/messages
@@ -41,6 +43,27 @@ POST /api/conversations/{id}/messages
 ```
 
 `GET /api/conversations/{id}` 在运行中会带上 `run_phase=running`、`backend_stage`、`live_assistant`，UI 每 1.5s 轮询刷新。
+
+## 单实例与激活
+
+桌面模式按 data 目录持有命名 mutex；已有窗口时新进程只调用 `SwitchToThisWindow` 恢复旧窗口并退出。`SwitchToThisWindow` 绕过了 Windows 前台锁（普通 `SetForegroundWindow` 在后台进程会静默失败）。
+
+## 日志
+
+服务端和驱动使用 `log/slog` 文本日志，写到 `<datadir>/divvy.log`（超过 5MB 轮转为 `divvy.log.1`）。默认 `info`，`-log-level debug` 增加轮询/读取细节。日志不记录邀请 token，但包含对话 ID、执行者、工作目录、长度、耗时和错误；API 变更请求、认证失败、panic、每次 delegate 的开始/结束、Setup 的新任务/工作区/权限、输入方式、Goal 验收结果都会记录。失败时先看日志里同一个 `conv=` 的最后一个错误。
+
+## /goal 循环
+
+`/goal <目标>` 由 divvy 自己驱动，不使用底层应用的 goal/自动继续功能；最大轮数来自全局设置（默认 30）：
+
+1. 把目标作为普通 worker 请求发给当前 Agent。
+2. 本轮结束后，用同一 Agent 发一条**验收提示**，要求只读核验并输出固定标记：
+   `GOAL_VERDICT: PASS/FAIL`、`GOAL_REASON: ...`。
+3. `PASS` → 标记 Goal 已达成；`FAIL` 且未到上限 → 把原因附到继续提示里，执行下一轮；到上限 → 标记未达成。
+4. Judge 的原始回复不写入上层 assistant 消息，只把验收结论/原因写成 system notice；worker 每轮回复正常保留。
+5. Goal 状态持久化在 `Conversation.Goal`；`/goal status`、`/goal stop` 和中止按钮都可停止循环。
+
+验收调用仍然走底层 Agent 的窗口，但判定协议和循环由 divvy 掌控；因此可以在不同 Agent 之间保留同一套验收语义。
 
 ## 为什么切换不会丢上下文
 

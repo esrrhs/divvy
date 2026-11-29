@@ -153,9 +153,9 @@ profile 里通过 `setup` 配置（前三项支持 CSS 选择器，其余是可�
 | `permission_button` / `permission_button_text` | 权限下拉入口 |
 | `permission_full` | 完全访问选项文本（WorkBuddy“允许完全访问”、DuMate“完全访问”、MiniMax“始终授权”、Trae“完全访问”） |
 
-原生文件夹选择由 `folder_pick.ps1` 完成：聚焦系统目录框 → 地址栏粘贴工作目录 → 确认 → 恢复剪贴板。已验证 DuMate / MiniMax / Trae 能从零创建/切换工作区并完成一轮对话。
+原生文件夹选择由 `folder_pick.ps1` 通过 Win32 消息完成：找到系统目录框里的路径 Edit → `WM_SETTEXT` 写入工作目录 → 点击“选择文件夹”，不使用键盘/剪贴板，因此中文输入法不会劫持输入。已验证 DuMate / MiniMax / Trae / WorkBuddy 能从零创建/切换工作区并完成一轮对话。
 
-WorkBuddy 首页 composer 是 Slate 欢迎输入，窗口隐藏时合成输入不会进入编辑器；当前只自动确保“允许完全访问”，工作区选择保留手动。Qoder 走 GUI 驱动，工作区/权限预置尚未接入。
+WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调用页面里的 Slate editor 插入文本，绕过输入法、隐藏窗口和合成事件限制。已真机验证新任务/工作区/完全访问和对话回复。Qoder 走 GUI 驱动，工作区/权限预置尚未接入。
 
 ## 内置应用
 

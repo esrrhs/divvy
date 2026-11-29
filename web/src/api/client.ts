@@ -4,6 +4,7 @@ import type {
   Conversation,
   CreateConversationInput,
   DirectoryResponse,
+  Settings,
 } from '../types'
 
 const TOKEN_KEY = 'divvy.token'
@@ -87,6 +88,10 @@ export const api = {
 
   browse: (path?: string) =>
     request<BrowseResponse>('GET', `/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+
+  getSettings: () => request<Settings>('GET', '/settings'),
+
+  updateSettings: (settings: Settings) => request<Settings>('PUT', '/settings', settings),
 
   ensureDirectory: (path: string) =>
     request<DirectoryResponse>('POST', '/directories', { path }),

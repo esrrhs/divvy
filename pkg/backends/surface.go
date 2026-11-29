@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -104,25 +106,41 @@ func (m *Matcher) Match(text string) bool {
 // polling, settling, live updates, quota detection and truncation.
 func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Request, onUpdate func(Update)) (Reply, error) {
 	reply := Reply{Backend: p.Name}
+	log := req.Log
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	started := time.Now()
+	log.Info("turn start",
+		"profile", p.Name, "workdir", req.WorkDir,
+		"prompt_len", len(req.Prompt), "handoff_len", len(req.Handoff), "force_handoff", req.ForceHandoff)
 	if err := s.Open(ctx); err != nil {
+		log.Error("turn open failed", "error", err)
 		return reply, asUnavailable(err)
 	}
+	log.Debug("turn open ok")
 	defer func() { _ = s.Close() }()
 
 	if su, ok := s.(SessionSetup); ok {
 		if err := su.Setup(ctx, req); err != nil {
+			log.Error("turn setup failed", "error", err)
 			return reply, asUnavailable(fmt.Errorf("准备 %s 会话失败：%w", p.Name, err))
 		}
+		log.Debug("turn setup ok")
 	}
 
 	fresh, initial, err := s.Begin(ctx)
 	if err != nil {
+		log.Error("turn begin failed", "error", err)
 		return reply, asUnavailable(fmt.Errorf("读取 %s 窗口失败：%w", p.Name, err))
 	}
+	log.Debug("turn begin", "fresh", fresh, "busy", initial.Busy, "chrome_len", len(initial.Chrome))
 	if quota.Match(initial.Chrome) {
+		log.Warn("turn quota before send")
 		return reply, fmt.Errorf("%w：%s 在发送前就显示额度/套餐已用尽", ErrQuotaExceeded, p.Name)
 	}
 	if initial.Busy {
+		log.Warn("turn busy before send")
 		return reply, fmt.Errorf("%w：%s 仍在生成上一轮，等它结束（或中止）后再发送", ErrBusy, p.Name)
 	}
 
@@ -134,18 +152,22 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 		return reply, errors.New("empty prompt")
 	}
 	if draft, derr := s.Draft(ctx); derr == nil && strings.TrimSpace(draft) != "" {
+		log.Warn("turn refused draft", "draft_len", len(draft))
 		return reply, fmt.Errorf("%w：%s 的输入框已有未发送内容，请先清空（避免把两段内容拼在一起）", ErrBusy, p.Name)
 	}
 	if onUpdate != nil {
 		onUpdate(Update{Kind: UpdateStage, Text: "正在把本轮请求输入 " + p.Name + "…"})
 	}
+	log.Debug("turn write", "prompt_len", len(prompt), "used_handoff", prompt != strings.TrimSpace(req.Prompt))
 	if err := s.Write(ctx, prompt); err != nil {
+		log.Error("turn write failed", "error", err)
 		return reply, asUnavailable(fmt.Errorf("向 %s 输入失败：%w", p.Name, err))
 	}
 	sent := false
 	for attempt := 0; attempt < 20 && !sent; attempt++ {
 		ok, serr := s.Submit(ctx)
 		if serr != nil {
+			log.Error("turn submit failed", "error", serr)
 			return reply, asUnavailable(fmt.Errorf("提交 %s 失败：%w", p.Name, serr))
 		}
 		if ok {
@@ -177,11 +199,13 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 	for {
 		if time.Now().After(deadline) {
 			reply.Text = capReply(p, best)
+			log.Error("turn timeout", "timeout", timeout.String(), "reply_len", len(reply.Text))
 			return reply, fmt.Errorf("%w：%s 在 %s 内没有结束；最后观察到的输出：%s", ErrTimeout, p.Name, timeout, Summarize(reply.Text, 300))
 		}
 		select {
 		case <-ctx.Done():
 			reply.Text = capReply(p, best)
+			log.Warn("turn aborted", "reply_len", len(reply.Text))
 			return reply, ctx.Err()
 		case <-time.After(poll):
 		}
@@ -224,6 +248,7 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 			continue
 		}
 		reply.Text = capReply(p, best)
+		log.Info("turn done", "reply_len", len(reply.Text), "elapsed_ms", time.Since(started).Milliseconds())
 		if rr, ok := s.(RichRenderer); ok && strings.TrimSpace(best) != "" {
 			hctx, hcancel := context.WithTimeout(ctx, 6*time.Second)
 			html, herr := rr.RichHTML(hctx)

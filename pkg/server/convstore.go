@@ -36,6 +36,20 @@ type Conversation struct {
 	BackendSwitches []BackendSwitch `json:"backend_switches,omitempty"`
 	// NeedsHandoff asks the next turn to prepend the conversation brief.
 	NeedsHandoff bool `json:"needs_handoff,omitempty"`
+	// Goal is divvy's own execute/verify loop. It is independent of any
+	// built-in goal mode in the underlying app.
+	Goal *GoalState `json:"goal,omitempty"`
+}
+
+type GoalState struct {
+	Active     bool      `json:"active"`
+	Objective  string    `json:"objective"`
+	Round      int       `json:"round"`
+	MaxRounds  int       `json:"max_rounds"`
+	Status     string    `json:"status"` // running | passed | failed | stopped
+	LastReason string    `json:"last_reason,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // BackendSwitch is one recorded handover between underlying agents.
@@ -58,6 +72,13 @@ type ConvMessage struct {
 }
 
 const (
+	goalDefaultRounds = 30
+	goalMaxRounds     = 200
+	goalStatusRunning = "running"
+	goalStatusPassed  = "passed"
+	goalStatusFailed  = "failed"
+	goalStatusStopped = "stopped"
+
 	convMaxWorkLog     = 24
 	memRecentTurns     = 6
 	memRecentUserChars = 2000
@@ -203,18 +224,28 @@ func saveConversation(dataDir string, c *Conversation) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, conversationPath(dataDir, c.ID)); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("replace conversation file: %w", err)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmpPath, conversationPath(dataDir, c.ID))
+		if renameErr == nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	return nil
+	_ = os.Remove(tmpPath)
+	return fmt.Errorf("replace conversation file: %w", renameErr)
 }
 
 func loadConversation(dataDir, id string) (*Conversation, error) {
 	if !validConversationID(id) {
 		return nil, fmt.Errorf("invalid conversation id")
 	}
-	data, err := os.ReadFile(conversationPath(dataDir, id))
+	path := conversationPath(dataDir, id)
+	data, err := os.ReadFile(path)
+	for attempt := 0; attempt < 5 && err != nil && !os.IsNotExist(err); attempt++ {
+		time.Sleep(10 * time.Millisecond)
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +268,22 @@ func normalizeConversation(c *Conversation) {
 	}
 	if c.WorkLog == nil {
 		c.WorkLog = []string{}
+	}
+	if c.Goal != nil {
+		c.Goal.Objective = strings.TrimSpace(c.Goal.Objective)
+		if c.Goal.MaxRounds <= 0 {
+			c.Goal.MaxRounds = goalDefaultRounds
+		}
+		if c.Goal.MaxRounds > goalMaxRounds {
+			c.Goal.MaxRounds = goalMaxRounds
+		}
+		if c.Goal.Round <= 0 {
+			c.Goal.Round = 1
+		}
+		if c.Goal.Status == "" {
+			c.Goal.Status = goalStatusRunning
+			c.Goal.Active = true
+		}
 	}
 	if c.BackendFallback == nil {
 		c.BackendFallback = []string{}

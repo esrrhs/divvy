@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 )
 
 func Run(context.Context, string, string, string, bool) error {
@@ -14,4 +15,14 @@ func Run(context.Context, string, string, string, bool) error {
 
 func ShowError(title, message string) {
 	fmt.Fprintf(os.Stderr, "%s: %s\n", title, message)
+}
+
+func SetAppID(string) {}
+
+func ActivateExisting(string) bool { return false }
+
+func WaitActivateExisting(string, time.Duration) bool { return false }
+
+func AcquireSingleInstance(string) (func(), bool, error) {
+	return func() {}, false, nil
 }

@@ -140,6 +140,10 @@ func (f *fakePage) TextMatch(context.Context, string) (string, error) { return "
 
 func (f *fakePage) FillInput(context.Context, string, string) (bool, error) { return false, nil }
 
+func (f *fakePage) EditorInsert(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (f *fakePage) VisibleText(context.Context, string) (string, error) { return "", nil }
 
 func (f *fakePage) Close() error {

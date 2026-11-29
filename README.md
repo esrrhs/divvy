@@ -21,6 +21,9 @@
 - **额度迁移**：识别“额度/套餐用尽”后按备选链切换，并把本轮连同摘要重交给新 Agent。
 - **长会话也能迁**：最近 6 轮完整保留，更早轮次在 32KB 预算内从近到远压缩；同时把完整对话写到工作区 `.divvy/handoffs/`，交接说明带路径，摘要不够时新 Agent 可读全文。
 - **富回复**：WorkBuddy 等 CDP 应用会抓取整条消息的 HTML，保留标题/列表/表格；消息里的架构图等 iframe 会截图内联，divvy 侧做安全清洗后渲染。
+- **/goal 自动验收**：输入 `/goal <目标>`，divvy 每轮结束后自己调用 Agent 按固定格式验收；未通过就带原因继续，通过或到设置里的最大轮数停止，不依赖任何底层应用的内置 goal 功能。
+- **单实例**：再次双击或点任务栏图标会恢复已有窗口，不会重复启动实例、抢占 WebView2 数据目录。
+- **可追溯日志**：所有模式都会写 `<datadir>/divvy.log`（超过 5MB 轮转为 `.1`），记录 API 操作、会话执行、工作区/权限预置、Agent 输入/发送/读取、Goal 验收和错误；`-log-level debug` 打开轮询等细节。
 
 ## 快速开始
 
@@ -43,6 +46,8 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 ./bin/divvy -no-open -port 8787              # 无窗口，只跑本地服务/API
 ```
 
+常用命令：`/goal <目标>` 启动自动验收循环（轮数在左下角设置里配置，默认 30，最多 200）；`/goal status` 查看；`/goal stop` 停止。
+
 启动后直接出现 divvy 桌面窗口；UI 仍由内置的 loopback 服务和一次性 token 承载，但不会拉起浏览器。先在界面里创建或选择项目目录，再在目录下建对话——目录是侧栏的组织单位，同一目录的会话归在一起。输入不存在的路径会先创建目录（父目录需存在），目录选择器里也可以直接新建文件夹。执行者选 `auto` 时，divvy 会按 workbuddy → trae → dumate → minimax → qoder 的顺序挑一个可用应用，并在它不可用/额度用尽时自动换下一个；模型不由 divvy 固定，仍用当前应用自己的 Auto/默认模型。
 
 常用参数：
@@ -55,6 +60,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 | `-no-open` | 不创建任何窗口，只跑本地服务/API |
 | `-web` | 用系统默认浏览器打开 UI（旧模式） |
 | `-webview-debug` | 打开 WebView2 调试工具（开发用） |
+| `-log-level` | 日志级别：`debug` / `info`（默认）/ `warn` / `error` |
 | `-backend` | 新对话的默认执行者（auto / qoder / workbuddy / trae / dumate / minimax / 自定义） |
 | `-backend-fallback` | 额度用尽时按顺序切换的执行者，逗号分隔 |
 | `-backends-config` | 覆盖内置应用描述的 JSON（默认 `<datadir>/backends.json`） |

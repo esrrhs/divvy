@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -724,5 +725,222 @@ func TestDelegateTurnStoresRichHTML(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("rich HTML missing from reply: %v", convMsgs(final))
+	}
+}
+
+func waitGoalStatus(t *testing.T, ts *httptest.Server, id, want string) map[string]any {
+	t.Helper()
+	var last map[string]any
+	waitFor(t, 30*time.Second, "goal "+want, func() bool {
+		last = convGet(t, ts, id)
+		if phase, _ := last["run_phase"].(string); phase != "" {
+			return false
+		}
+		g, _ := last["goal"].(map[string]any)
+		return g != nil && g["status"] == want
+	})
+	return last
+}
+
+func TestGoalPassesAfterFirstWorkerTurn(t *testing.T) {
+	alpha := backends.NewScripted("alpha",
+		backends.ScriptedTurn{Reply: "implemented"},
+		backends.ScriptedTurn{Reply: "evidence\nGOAL_VERDICT: PASS\nGOAL_REASON: works"},
+	)
+	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "")
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+
+	status, _ := postMessage(t, ts, id, "/goal finish the feature")
+	if status != http.StatusAccepted {
+		t.Fatalf("post status=%d", status)
+	}
+	final := waitGoalStatus(t, ts, id, goalStatusPassed)
+	g, _ := final["goal"].(map[string]any)
+	if g["round"] != float64(1) || g["max_rounds"] != float64(goalDefaultRounds) || g["active"] == true {
+		t.Fatalf("goal = %v", g)
+	}
+	msgs := convMsgs(final)
+	if !hasKind(msgs, kindNotice, "Goal 已达成") {
+		t.Fatalf("pass notice missing: %v", msgs)
+	}
+	replies := 0
+	for _, m := range msgs {
+		if m["kind"] == kindModelReply {
+			replies++
+		}
+	}
+	if replies != 1 {
+		t.Fatalf("judge reply leaked into assistant messages: %d", replies)
+	}
+	reqs := alpha.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	if !strings.Contains(reqs[0].Prompt, "finish the feature") || strings.Contains(reqs[0].Prompt, "/goal") {
+		t.Fatalf("worker prompt = %q", reqs[0].Prompt)
+	}
+	if !strings.Contains(reqs[1].Prompt, "GOAL_VERDICT") || !strings.Contains(reqs[1].Prompt, "finish the feature") {
+		t.Fatalf("judge prompt = %q", reqs[1].Prompt)
+	}
+}
+
+func TestGoalRetriesUntilPass(t *testing.T) {
+	alpha := backends.NewScripted("alpha",
+		backends.ScriptedTurn{Reply: "first pass"},
+		backends.ScriptedTurn{Reply: "GOAL_VERDICT: FAIL\nGOAL_REASON: tests missing"},
+		backends.ScriptedTurn{Reply: "added tests"},
+		backends.ScriptedTurn{Reply: "GOAL_VERDICT: PASS\nGOAL_REASON: tests pass"},
+	)
+	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "")
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+
+	if status, _ := postMessage(t, ts, id, "/goal finish and test"); status != http.StatusAccepted {
+		t.Fatalf("post status=%d", status)
+	}
+	final := waitGoalStatus(t, ts, id, goalStatusPassed)
+	g, _ := final["goal"].(map[string]any)
+	if g["round"] != float64(2) || g["max_rounds"] != float64(goalDefaultRounds) {
+		t.Fatalf("goal = %v", g)
+	}
+	msgs := convMsgs(final)
+	if !hasKind(msgs, kindNotice, "tests missing") || !hasKind(msgs, kindNotice, "Goal 已达成") {
+		t.Fatalf("goal notices missing: %v", msgs)
+	}
+	if !hasKind(msgs, kindModelReply, "first pass") || !hasKind(msgs, kindModelReply, "added tests") {
+		t.Fatalf("worker replies missing: %v", msgs)
+	}
+	if len(alpha.Requests()) != 4 {
+		t.Fatalf("requests = %d", len(alpha.Requests()))
+	}
+}
+
+func TestGoalStopsAtMaxRounds(t *testing.T) {
+	alpha := backends.NewScripted("alpha",
+		backends.ScriptedTurn{Reply: "attempt"},
+		backends.ScriptedTurn{Reply: "GOAL_VERDICT: FAIL\nGOAL_REASON: still broken"},
+	)
+	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "")
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+
+	if status, _ := apiDo(t, http.MethodPut, apiBase(ts)+"/settings?token=test-token", map[string]any{"goal_max_rounds": 1}); status != http.StatusOK {
+		t.Fatalf("settings status=%d", status)
+	}
+	if status, _ := postMessage(t, ts, id, "/goal fix it"); status != http.StatusAccepted {
+		t.Fatalf("post status=%d", status)
+	}
+	final := waitGoalStatus(t, ts, id, goalStatusFailed)
+	if !hasKind(convMsgs(final), kindNotice, "达到最大轮次") {
+		t.Fatalf("max-round notice missing: %v", convMsgs(final))
+	}
+	if len(alpha.Requests()) != 2 {
+		t.Fatalf("requests = %d", len(alpha.Requests()))
+	}
+}
+
+func TestParseGoalCommand(t *testing.T) {
+	cases := []struct {
+		text string
+		kind string
+		obj  string
+	}{
+		{"/goal", goalCmdStatus, ""},
+		{"/goal stop", goalCmdStop, ""},
+		{"/goal status", goalCmdStatus, ""},
+		{"/goal help", goalCmdHelp, ""},
+		{"/goal fix tests", goalCmdStart, "fix tests"},
+		{"/goal 3 fix tests", goalCmdStart, "3 fix tests"},
+		{"/goals", goalCmdNone, ""},
+		{"hello /goal", goalCmdNone, ""},
+	}
+	for _, tc := range cases {
+		got := parseGoalCommand(tc.text)
+		if got.Kind != tc.kind || got.Objective != tc.obj {
+			t.Fatalf("%q -> %+v", tc.text, got)
+		}
+	}
+}
+
+func TestGoalStopCommand(t *testing.T) {
+	alpha := backends.NewScripted("alpha", backends.ScriptedTurn{Reply: "slow", Delay: 3 * time.Second})
+	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "")
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+	if status, _ := postMessage(t, ts, id, "/goal slow goal"); status != http.StatusAccepted {
+		t.Fatalf("start status=%d", status)
+	}
+	time.Sleep(150 * time.Millisecond)
+	status, resp := postMessage(t, ts, id, "/goal stop")
+	if status != http.StatusOK {
+		t.Fatalf("stop status=%d resp=%v", status, resp)
+	}
+	g, _ := resp["goal"].(map[string]any)
+	if g == nil || g["status"] != goalStatusStopped || g["active"] == true {
+		t.Fatalf("goal = %v", g)
+	}
+	if !hasKind(convMsgs(resp), kindNotice, "Goal 已停止") {
+		t.Fatalf("stop notice missing: %v", convMsgs(resp))
+	}
+	if len(alpha.Requests()) != 1 {
+		t.Fatalf("judge must not run after stop: requests=%d", len(alpha.Requests()))
+	}
+}
+
+func TestGoalStopWithoutGoalIsRejected(t *testing.T) {
+	alpha := backends.NewScripted("alpha")
+	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "")
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+	status, _ := postMessage(t, ts, id, "/goal stop")
+	if status != http.StatusBadRequest {
+		t.Fatalf("status=%d", status)
+	}
+}
+
+func TestSettingsDefaultsAndValidation(t *testing.T) {
+	_, ts := newTestServer(t)
+	status, got := apiDo(t, http.MethodGet, apiBase(ts)+"/settings?token=test-token", nil)
+	if status != http.StatusOK || got["goal_max_rounds"] != float64(goalDefaultRounds) {
+		t.Fatalf("default settings status=%d resp=%v", status, got)
+	}
+	status, got = apiDo(t, http.MethodPut, apiBase(ts)+"/settings?token=test-token", map[string]any{"goal_max_rounds": 12})
+	if status != http.StatusOK || got["goal_max_rounds"] != float64(12) {
+		t.Fatalf("update settings status=%d resp=%v", status, got)
+	}
+	for _, bad := range []int{0, -1, goalMaxRounds + 1} {
+		status, _ := apiDo(t, http.MethodPut, apiBase(ts)+"/settings?token=test-token", map[string]any{"goal_max_rounds": bad})
+		if status != http.StatusBadRequest {
+			t.Fatalf("bad value %d status=%d", bad, status)
+		}
+	}
+}
+
+func TestDelegateLogsLifecycle(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	alpha := backends.NewScripted("alpha", backends.ScriptedTurn{Reply: "logged"})
+	s, err := New(t.TempDir(), WithToken("test-token"), WithLogger(logger),
+		WithBackends(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	got := createConv(t, ts, map[string]any{"workdir": t.TempDir(), "backend": "alpha"})
+	id := got["id"].(string)
+	if status, _ := postMessage(t, ts, id, "log this"); status != http.StatusAccepted {
+		t.Fatalf("post status=%d", status)
+	}
+	waitFinished(t, ts, id)
+	logs := buf.String()
+	for _, want := range []string{"conversation create", "delegate start", "delegate finish", "api"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "test-token") {
+		t.Fatal("token leaked into logs")
 	}
 }

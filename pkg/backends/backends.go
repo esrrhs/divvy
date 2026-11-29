@@ -8,6 +8,7 @@ package backends
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -47,6 +48,9 @@ type Request struct {
 	ConversationID string
 	// WorkDir is the project directory the app task must work in.
 	WorkDir string
+	// Log carries the conversation/backend-scoped logger. Drivers log setup,
+	// input, send and observe steps here for post-mortem debugging.
+	Log *slog.Logger
 }
 
 // Update is a progress notification emitted while a turn runs.
@@ -139,6 +143,10 @@ type CDPProfile struct {
 	// Assistant is a CSS selector for assistant message content. When empty,
 	// the driver diffs the whole page text instead.
 	Assistant string `json:"assistant,omitempty"`
+	// EditorInput inserts via the app's Slate/React editor instance instead
+	// of Input.insertText. Use it for Slate composers that reject synthetic
+	// DOM/clipboard input while the window is backgrounded or an IME is active.
+	EditorInput bool `json:"editor_input,omitempty"`
 	// ReplaceDraft makes the driver select the composer's existing content
 	// before inserting, instead of refusing to type over it. Use it for apps
 	// that prefill the composer with a suggested prompt.

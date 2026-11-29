@@ -11,12 +11,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
 	"path"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/esrrhs/divvy/pkg/backends"
 )
@@ -28,8 +31,8 @@ type Server struct {
 	token   string
 	static  fs.FS
 
-	logf func(format string, args ...any)
-	addr string
+	logger *slog.Logger
+	addr   string
 
 	backends         *backends.Registry
 	defaultBackend   string
@@ -38,6 +41,7 @@ type Server struct {
 	mu           sync.Mutex
 	runs         map[string]*backendRun
 	workdirLocks map[string]string // canonical workdir -> conversation id
+	settings     Settings
 }
 
 // Option customizes a Server.
@@ -53,9 +57,13 @@ func WithStatic(assets fs.FS) Option {
 	return func(s *Server) { s.static = assets }
 }
 
-// WithLogger receives one-line operational logs; nil discards them.
-func WithLogger(f func(format string, args ...any)) Option {
-	return func(s *Server) { s.logf = f }
+// WithLogger installs the structured application logger.
+func WithLogger(logger *slog.Logger) Option {
+	return func(s *Server) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
 }
 
 // WithWorkdir sets the default directory shown by the folder picker.
@@ -89,14 +97,16 @@ func New(dataDir string, opts ...Option) (*Server, error) {
 		workdir:      ".",
 		token:        token,
 		static:       defaultStaticFS(),
-		logf:         func(string, ...any) {},
+		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		backends:     backends.NewRegistry(nil, nil),
 		runs:         map[string]*backendRun{},
 		workdirLocks: map[string]string{},
+		settings:     defaultSettings(),
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.settings = loadSettings(dataDir)
 	return s, nil
 }
 
@@ -119,6 +129,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/backends", s.handleListBackends)
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	mux.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
@@ -129,7 +141,73 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/browse", s.handleBrowse)
 	mux.HandleFunc("POST /api/directories", s.handleEnsureDirectory)
 	mux.HandleFunc("/", s.handleStatic)
-	return s.hostGuard(s.tokenGuard(mux))
+	return s.hostGuard(s.tokenGuard(s.logRequests(s.recoverPanics(mux))))
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
+}
+
+// logRequests records API mutations at info level and polling at debug level,
+// always logging failures. Tokens are never part of the logged path.
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			return
+		}
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", status,
+			"ms", time.Since(start).Milliseconds(),
+			"bytes", rec.bytes,
+		}
+		switch {
+		case status >= 500:
+			s.logger.Error("api", attrs...)
+		case status >= 400:
+			s.logger.Warn("api", attrs...)
+		case r.Method != http.MethodGet:
+			s.logger.Info("api", attrs...)
+		default:
+			s.logger.Debug("api", attrs...)
+		}
+	})
+}
+
+func (s *Server) recoverPanics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.logger.Error("panic", "path", r.URL.Path, "panic", v, "stack", string(debug.Stack()))
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -148,7 +226,7 @@ func (s *Server) Start(port int) (*http.Server, string, error) {
 	srv := &http.Server{Handler: s.Handler()}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			s.logf("http server: %v", err)
+			s.logger.Error("http server", "error", err)
 		}
 	}()
 	return srv, url, nil
@@ -173,6 +251,7 @@ func hostAllowlist(host string) bool {
 func (s *Server) hostGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !hostAllowlist(r.Host) {
+			s.logger.Warn("api host rejected", "path", r.URL.Path, "host", r.Host)
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "forbidden host: this service only accepts loopback Host headers",
 			})
@@ -193,6 +272,7 @@ func (s *Server) tokenGuard(next http.Handler) http.Handler {
 			token = r.URL.Query().Get("token")
 		}
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 {
+			s.logger.Warn("api auth rejected", "path", r.URL.Path)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="divvy"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{
 				"error": "missing or invalid token",

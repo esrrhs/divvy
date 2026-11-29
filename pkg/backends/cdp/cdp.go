@@ -60,6 +60,7 @@ type page interface {
 	TextMatch(ctx context.Context, pattern string) (string, error)
 	VisibleText(ctx context.Context, selector string) (string, error)
 	FillInput(ctx context.Context, selector, text string) (bool, error)
+	EditorInsert(ctx context.Context, selector, text string) (bool, error)
 	Close() error
 }
 
@@ -125,7 +126,7 @@ func (d *Driver) Available(context.Context) error { return nil }
 func (d *Driver) Turn(ctx context.Context, req backends.Request, onUpdate func(backends.Update)) (backends.Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return backends.RunTurn(ctx, d.profile, d.quota, &cdpSurface{driver: d}, req, onUpdate)
+	return backends.RunTurn(ctx, d.profile, d.quota, &cdpSurface{driver: d, log: req.Log}, req, onUpdate)
 }
 
 // waitComposer handles the window between "devtools port is up" and "the
@@ -548,6 +549,52 @@ func (p *wsPage) TextMatch(ctx context.Context, pattern string) (string, error) 
 		return "", err
 	}
 	return s, nil
+}
+
+func (p *wsPage) EditorInsert(ctx context.Context, selector, text string) (bool, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  const el = [...document.querySelectorAll(%s)].find(e => e.offsetParent !== null);
+  if (!el) return false;
+  el.focus();
+  const fk = Object.keys(el).find(k => k.includes('Fiber'));
+  const fiber = fk ? el[fk] : null;
+  const props = fiber && fiber.memoizedProps;
+  const editor = props && props.children && props.children.props && props.children.props.node;
+  if (!editor || typeof editor.insertText !== 'function') return false;
+  function firstText(nodes, base) {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (typeof n.text === 'string') return { path: [...base, i], offset: 0 };
+      if (n.children) { const r = firstText(n.children, [...base, i]); if (r) return r; }
+    }
+    return null;
+  }
+  function lastText(nodes, base) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i];
+      if (typeof n.text === 'string') return { path: [...base, i], offset: n.text.length };
+      if (n.children) { const r = lastText(n.children, [...base, i]); if (r) return r; }
+    }
+    return null;
+  }
+  const start = firstText(editor.children, []);
+  const end = lastText(editor.children, []);
+  if (!start || !end) return false;
+  editor.selection = { anchor: start, focus: end };
+  editor.deleteFragment();
+  editor.selection = { anchor: start, focus: start };
+  editor.insertText(%s);
+  return true;
+} catch (err) { return false; } })()`, q(selector), q(text))
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	if err := json.Unmarshal(raw, &ok); err != nil {
+		return false, err
+	}
+	return ok, nil
 }
 
 func (p *wsPage) FillInput(ctx context.Context, selector, text string) (bool, error) {

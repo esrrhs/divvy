@@ -3,6 +3,8 @@ package cdp
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -23,6 +25,14 @@ type cdpSurface struct {
 	baselineBody      string
 	prompt            string
 	freshTask         bool
+	log               *slog.Logger
+}
+
+func (s *cdpSurface) logger() *slog.Logger {
+	if s.log != nil {
+		return s.log
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 func (s *cdpSurface) Open(ctx context.Context) error {
@@ -31,10 +41,14 @@ func (s *cdpSurface) Open(ctx context.Context) error {
 		return err
 	}
 	s.pg, s.targetID = pg, targetID
-	if ready, _ := pg.ComposerReady(ctx); !ready && strings.TrimSpace(s.driver.profile.CDP.NewChatButton) != "" {
+	s.logger().Info("cdp open", "profile", s.driver.profile.Name, "target", targetID)
+	ready, _ := pg.ComposerReady(ctx)
+	if !ready && strings.TrimSpace(s.driver.profile.CDP.NewChatButton) != "" {
+		s.logger().Info("cdp new chat", "profile", s.driver.profile.Name)
 		_, _ = pg.Click(ctx, s.driver.profile.CDP.NewChatButton)
 	}
 	if err := s.driver.waitComposer(ctx, pg); err != nil {
+		s.logger().Error("cdp composer unavailable", "profile", s.driver.profile.Name, "error", err)
 		_ = pg.Close()
 		return err
 	}
@@ -52,19 +66,26 @@ func (s *cdpSurface) Setup(ctx context.Context, req backends.Request) error {
 	}
 	d := s.driver
 	fresh := d.sessionConv != key || d.sessionTarget != s.targetID
+	s.logger().Info("cdp setup", "profile", d.profile.Name, "fresh", fresh, "workdir", req.WorkDir)
 	if fresh {
 		started, err := s.startNewTask(ctx, cfg)
 		if err != nil {
+			s.logger().Error("cdp setup new task failed", "profile", d.profile.Name, "error", err)
 			return err
 		}
 		s.freshTask = started
 		if err := s.ensureWorkspace(ctx, cfg, req.WorkDir); err != nil {
+			s.logger().Error("cdp setup workspace failed", "profile", d.profile.Name, "workdir", req.WorkDir, "error", err)
 			return err
 		}
 		d.sessionConv = key
 		d.sessionTarget = s.targetID
 	}
-	return s.ensurePermission(ctx, cfg)
+	if err := s.ensurePermission(ctx, cfg); err != nil {
+		s.logger().Error("cdp setup permission failed", "profile", d.profile.Name, "error", err)
+		return err
+	}
+	return nil
 }
 
 func (s *cdpSurface) startNewTask(ctx context.Context, cfg *backends.SetupProfile) (bool, error) {
@@ -105,8 +126,10 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		return nil
 	}
 	if s.workspaceMatches(ctx, cfg, base) {
+		s.logger().Debug("cdp workspace already set", "profile", s.driver.profile.Name, "base", base)
 		return nil
 	}
+	s.logger().Info("cdp workspace switch", "profile", s.driver.profile.Name, "workdir", workdir)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -130,6 +153,7 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 	if strings.TrimSpace(cfg.WorkspaceOption) == "" {
 		return fmt.Errorf("未配置工作区选择项")
 	}
+	s.logger().Debug("cdp workspace option", "option", cfg.WorkspaceOption)
 	ok := false
 	deadline = time.Now().Add(3 * time.Second)
 	for {
@@ -165,7 +189,9 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
+	s.logger().Info("cdp native folder picker", "profile", s.driver.profile.Name, "workdir", workdir)
 	if err := pickNativeFolder(ctx, workdir); err != nil {
+		s.logger().Error("cdp native folder picker failed", "profile", s.driver.profile.Name, "workdir", workdir, "error", err)
 		return err
 	}
 	if strings.TrimSpace(cfg.WorkspaceConfirm) != "" {
@@ -202,6 +228,7 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 	deadline = time.Now().Add(8 * time.Second)
 	for {
 		if s.workspaceMatches(ctx, cfg, base) {
+			s.logger().Info("cdp workspace ready", "profile", s.driver.profile.Name, "base", base)
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -240,8 +267,10 @@ func (s *cdpSurface) ensurePermission(ctx context.Context, cfg *backends.SetupPr
 	_ = s.pg.PressKey(ctx, "Escape")
 	time.Sleep(200 * time.Millisecond)
 	if body, err := s.pg.Body(ctx); err == nil && re.MatchString(body) {
+		s.logger().Debug("cdp permission already full", "profile", s.driver.profile.Name, "full", full)
 		return nil
 	}
+	s.logger().Info("cdp permission switch", "profile", s.driver.profile.Name, "full", full)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -277,6 +306,7 @@ func (s *cdpSurface) ensurePermission(ctx context.Context, cfg *backends.SetupPr
 	if body, err := s.pg.Body(ctx); err != nil || !re.MatchString(body) {
 		return fmt.Errorf("权限没有切换到 %s", full)
 	}
+	s.logger().Info("cdp permission ready", "profile", s.driver.profile.Name, "full", full)
 	return nil
 }
 
@@ -329,6 +359,26 @@ func (s *cdpSurface) Draft(ctx context.Context) (string, error) {
 
 func (s *cdpSurface) Write(ctx context.Context, text string) error {
 	s.prompt = text
+	if s.driver.profile.CDP.EditorInput {
+		s.logger().Debug("cdp editor input", "profile", s.driver.profile.Name, "text_len", len(text))
+		ok, err := s.pg.EditorInsert(ctx, s.driver.profile.CDP.Composer, text)
+		if err != nil {
+			return err
+		}
+		if ok {
+			probe := []rune(text)
+			if len(probe) > 16 {
+				probe = probe[:16]
+			}
+			if _, ok, err := s.waitComposerText(ctx, string(probe)); err != nil {
+				return err
+			} else if ok {
+				s.logger().Info("cdp editor input applied", "profile", s.driver.profile.Name, "text_len", len(text))
+				return nil
+			}
+		}
+		s.logger().Warn("cdp editor input unavailable, falling back", "profile", s.driver.profile.Name)
+	}
 	if s.driver.profile.CDP.ReplaceDraft {
 		if err := s.pg.SelectAllComposer(ctx); err != nil {
 			return fmt.Errorf("找不到输入框：%w", err)
@@ -364,8 +414,10 @@ func (s *cdpSurface) Write(ctx context.Context, text string) error {
 		}
 	}
 	if !ok {
+		s.logger().Error("cdp composer rejected text", "profile", s.driver.profile.Name, "current", excerpt(got, 80))
 		return fmt.Errorf("输入框没有接受文本（当前内容：%q）", excerpt(got, 80))
 	}
+	s.logger().Debug("cdp composer accepted text", "profile", s.driver.profile.Name, "text_len", len(text))
 	return nil
 }
 
@@ -457,7 +509,13 @@ func (s *cdpSurface) RichHTML(ctx context.Context) (string, error) {
 	if strings.TrimSpace(cfg.ReplyRoot) == "" {
 		return "", nil
 	}
-	return s.pg.RichReply(ctx, cfg.ReplyRoot, cfg.ReplyWidget)
+	html, err := s.pg.RichReply(ctx, cfg.ReplyRoot, cfg.ReplyWidget)
+	if err != nil {
+		s.logger().Warn("cdp rich reply failed", "profile", s.driver.profile.Name, "error", err)
+	} else {
+		s.logger().Debug("cdp rich reply", "profile", s.driver.profile.Name, "html_len", len(html))
+	}
+	return html, err
 }
 
 func (s *cdpSurface) Close() error {

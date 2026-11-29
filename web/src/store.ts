@@ -21,6 +21,7 @@ interface AppState {
   refreshCurrent: () => Promise<void>
   open: (id: string) => Promise<void>
   newChat: (workdir?: string) => void
+  newChatIn: (workdir: string) => Promise<boolean>
   create: (input: CreateConversationInput) => Promise<boolean>
   send: (text: string) => Promise<boolean>
   abort: () => Promise<boolean>
@@ -105,6 +106,30 @@ export const useStore = create<AppState>((set, get) => ({
       error: null,
       preferredWorkdir: workdir ?? s.current?.workdir ?? s.preferredWorkdir,
     })),
+  newChatIn: async (workdir) => {
+    const { backends, defaultBackend, conversations } = get()
+    const usable = (name: string) => !!backends.find((b) => b.name === name && b.available)
+    const last = conversations
+      .filter((c) => c.workdir === workdir)
+      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))[0]
+
+    let backend = ''
+    if (last) backend = last.backend_auto ? 'auto' : last.backend
+    if (backend !== 'auto' && !usable(backend)) {
+      backend = defaultBackend && (defaultBackend === 'auto' || usable(defaultBackend)) ? defaultBackend : ''
+    }
+    if (!backend) backend = backends.some((b) => b.available) ? 'auto' : backends[0]?.name ?? ''
+    if (!backend) {
+      set({ error: '没有可用的执行者' })
+      return false
+    }
+    return get().create({
+      workdir,
+      backend,
+      backend_fallback: last?.backend_auto ? last.backend_fallback : undefined,
+    })
+  },
+
 
   create: async (input) => {
     set({ busy: true, error: null })

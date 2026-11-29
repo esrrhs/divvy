@@ -67,6 +67,7 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 	}
 	c.BackendAuto = auto
 	c.BackendFallback = fallbacks
+	s.logger.Info("conversation create", "conv", c.ID, "workdir", abs, "backend", name, "auto", auto, "fallbacks", fallbacks)
 	s.mu.Lock()
 	err = saveConversation(s.dataDir, c)
 	s.mu.Unlock()
@@ -97,6 +98,7 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "对话正在执行；请先中止再删除"})
 		return
 	}
+	s.logger.Info("conversation delete", "conv", id, "workdir", c.WorkDir)
 	if err := deleteConversationFile(s.dataDir, id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -123,11 +125,17 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, statusForConvErr(err), map[string]string{"error": err.Error()})
 		return
 	}
+	s.logger.Info("message post", "conv", c.ID, "text_len", len(text), "backend", backendName(c))
+	if cmd := parseGoalCommand(text); cmd.Kind != goalCmdNone {
+		if s.handleGoalCommand(w, r, c, cmd) {
+			return
+		}
+	}
 	if s.backendRun(c.ID) != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "底层 Agent 正在执行本轮；请等待完成或先中止"})
 		return
 	}
-	if err := s.startDelegateTurn(c, text); err != nil {
+	if err := s.startDelegateTurn(c, text, ""); err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, errConversationRunning) {
 			status = http.StatusConflict
@@ -154,6 +162,15 @@ func (s *Server) handleAbortConversation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.stopBackendRun(c.ID)
+	if c.Goal != nil && c.Goal.Active {
+		_ = s.mutateGoal(c.ID, func(_ *Conversation, g *GoalState) {
+			if g.Active {
+				g.Active = false
+				g.Status = goalStatusStopped
+				g.LastReason = "本轮被中止"
+			}
+		})
+	}
 	reloaded, lerr := loadConversation(s.dataDir, c.ID)
 	if lerr != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": lerr.Error()})

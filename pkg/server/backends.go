@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -128,6 +131,13 @@ func backendName(c *Conversation) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(c.Backend))
+}
+
+func (s *Server) turnLogger(convID, backend string) *slog.Logger {
+	if s.logger == nil {
+		return slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return s.logger.With("conv", convID, "backend", backend)
 }
 
 func (s *Server) backendRun(convID string) *backendRun {
@@ -264,6 +274,7 @@ func (s *Server) handleSetConversationBackend(w http.ResponseWriter, r *http.Req
 	}
 	from := backendName(c)
 	wasAuto := c.BackendAuto
+	s.logger.Info("backend switch", "conv", c.ID, "from", from, "to", target, "auto", auto, "reason", req.Reason)
 	if auto {
 		c.BackendAuto = true
 		if from != target {
@@ -339,7 +350,7 @@ func delegateContextNote(backendName string) string {
 // startDelegateTurn persists the user turn, registers the live run, and
 // launches the driver loop. The upper transcript is written first so a crash
 // cannot lose the request.
-func (s *Server) startDelegateTurn(c *Conversation, userText string) error {
+func (s *Server) startDelegateTurn(c *Conversation, userText, intro string) error {
 	name := backendName(c)
 	if name == "" {
 		return fmt.Errorf("没有选择底层 Agent")
@@ -390,6 +401,9 @@ func (s *Server) startDelegateTurn(c *Conversation, userText string) error {
 		c.Title = oneLine(userText, 80)
 	}
 	c.appendMessage("user", kindUser, userText, "")
+	if strings.TrimSpace(intro) != "" {
+		c.appendMessage("system", kindNotice, intro, "goal")
+	}
 	c.appendMessage("system", kindRunStarted, delegateStartNotice(name, force), "")
 	saveErr := saveConversation(s.dataDir, c)
 	s.mu.Unlock()
@@ -400,6 +414,9 @@ func (s *Server) startDelegateTurn(c *Conversation, userText string) error {
 		return saveErr
 	}
 
+	s.logger.Info("delegate start",
+		"conv", c.ID, "backend", name, "workdir", c.WorkDir,
+		"prompt_len", len(prompt), "handoff_len", len(handoff), "force_handoff", force)
 	go s.runDelegateLoop(ctx, c.ID, run, drv, name, prompt, handoff, force, lockKey, c.WorkDir)
 	return nil
 }
@@ -440,9 +457,13 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 			ForceHandoff:   currentForce,
 			ConversationID: convID,
 			WorkDir:        workdir,
+			Log:            s.turnLogger(convID, currentName),
 		}, run.apply)
 		if err == nil {
 			s.finishDelegateTurn(convID, currentName, reply, nil)
+			if g, workdir, ok := s.goalStatus(convID); ok && g.Active {
+				s.runGoalLoop(ctx, convID, run, currentDriver, currentName, workdir)
+			}
 			return
 		}
 		if ctx.Err() != nil {
@@ -454,6 +475,7 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 				if nextDriver, derr := s.backends.Driver(next); derr == nil {
 					tried[next] = true
 					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
+					s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next)
 					notice := fmt.Sprintf("底层 Agent %s 报告额度/套餐已用尽，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 					s.recordBackendSwitch(convID, currentName, next, "额度用尽，自动切换", notice)
 					currentHandoff = backends.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
@@ -468,6 +490,7 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 				if nextDriver, derr := s.backends.Driver(next); derr == nil {
 					tried[next] = true
 					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
+					s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next)
 					notice := fmt.Sprintf("底层 Agent %s 当前不可用，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 					s.recordBackendSwitch(convID, currentName, next, "执行者不可用，自动切换", notice)
 					currentHandoff = backends.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
@@ -539,6 +562,11 @@ func (s *Server) recordBackendSwitch(convID, from, to, reason, notice string) {
 
 // finishDelegateTurn writes the reply/outcome into the upper transcript.
 func (s *Server) finishDelegateTurn(convID, name string, reply backends.Reply, turnErr error) {
+	if turnErr != nil {
+		s.logger.Error("delegate finish", "conv", convID, "backend", name, "error", turnErr)
+	} else {
+		s.logger.Info("delegate finish", "conv", convID, "backend", name, "reply_len", len(reply.Text), "fresh_thread", reply.FreshThread)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := loadConversation(s.dataDir, convID)
@@ -600,4 +628,192 @@ func baseName(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+var (
+	goalVerdictRe = regexp.MustCompile(`(?im)GOAL_VERDICT\s*[:：]\s*(PASS|FAIL)`)
+	goalReasonRe  = regexp.MustCompile(`(?im)GOAL_REASON\s*[:：]\s*(.+)$`)
+)
+
+func goalJudgePrompt(g GoalState, workdir string) string {
+	return fmt.Sprintf(`【divvy Goal 验收｜第 %d/%d 轮】
+目标：%s
+工作目录：%s
+
+请检查当前工作区是否已经满足目标。只做验收和必要的只读核验，不要修改文件，也不要执行会改变状态的命令。
+先简要列出证据，最后两行必须是：
+GOAL_VERDICT: PASS
+GOAL_REASON: 一句话原因
+（未通过时第一行写 GOAL_VERDICT: FAIL）`, g.Round, g.MaxRounds, g.Objective, workdir)
+}
+
+func goalContinuePrompt(g GoalState, reason string) string {
+	return fmt.Sprintf(`【divvy Goal 继续｜第 %d/%d 轮】
+目标：%s
+上一轮验收未通过：%s
+
+请基于当前工作区继续完成目标，不要重复已完成的工作。完成后直接给出结果。`, g.Round, g.MaxRounds, g.Objective, reason)
+}
+
+func parseGoalVerdict(text string) (string, string) {
+	text = strings.TrimSpace(text)
+	verdict := ""
+	if m := goalVerdictRe.FindStringSubmatch(text); len(m) == 2 {
+		verdict = strings.ToUpper(strings.TrimSpace(m[1]))
+	}
+	reason := ""
+	if m := goalReasonRe.FindStringSubmatch(text); len(m) == 2 {
+		reason = strings.TrimSpace(m[1])
+	}
+	if reason == "" {
+		reason = backends.Summarize(text, 300)
+	}
+	if reason == "" {
+		reason = "验收未给出原因"
+	}
+	return verdict, reason
+}
+
+func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun, drv backends.Driver, name, workdir string) {
+	for {
+		g, wd, ok := s.goalStatus(convID)
+		if !ok || !g.Active {
+			return
+		}
+		if strings.TrimSpace(wd) != "" {
+			workdir = wd
+		}
+		if ctx.Err() != nil {
+			s.stopGoal(convID, "本轮被中止")
+			return
+		}
+
+		run.apply(backends.Update{Kind: backends.UpdateStage, Text: fmt.Sprintf("Goal 验收第 %d/%d 轮…", g.Round, g.MaxRounds)})
+		judgePrompt := goalJudgePrompt(g, workdir)
+		judgeReply, err := drv.Turn(ctx, backends.Request{
+			Prompt:         judgePrompt,
+			ConversationID: convID,
+			WorkDir:        workdir,
+		}, func(u backends.Update) {
+			if u.Kind == backends.UpdateStage {
+				run.apply(u)
+			}
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				s.stopGoal(convID, "本轮被中止")
+			} else {
+				s.failGoal(convID, fmt.Sprintf("验收调用失败：%v", err))
+			}
+			return
+		}
+
+		verdict, reason := parseGoalVerdict(judgeReply.Text)
+		if verdict == "PASS" {
+			s.passGoal(convID, reason)
+			return
+		}
+		if g.Round >= g.MaxRounds {
+			s.failGoal(convID, "达到最大轮次，最后验收："+reason)
+			return
+		}
+
+		nextRound := g.Round + 1
+		if err := s.mutateGoal(convID, func(c *Conversation, gs *GoalState) {
+			if !gs.Active {
+				return
+			}
+			gs.Round = nextRound
+			gs.LastReason = reason
+			c.appendMessage("system", kindNotice,
+				fmt.Sprintf("Goal 第 %d 轮验收未通过：%s。继续第 %d 轮。", nextRound-1, reason, nextRound),
+				"goal_check")
+		}); err != nil {
+			s.failGoal(convID, err.Error())
+			return
+		}
+
+		g.Round = nextRound
+		g.LastReason = reason
+		run.apply(backends.Update{Kind: backends.UpdateStage, Text: fmt.Sprintf("Goal 第 %d/%d 轮继续…", nextRound, g.MaxRounds)})
+		reply, err := drv.Turn(ctx, backends.Request{
+			Prompt:         goalContinuePrompt(g, reason),
+			ConversationID: convID,
+			WorkDir:        workdir,
+		}, run.apply)
+		if err != nil {
+			if ctx.Err() != nil {
+				s.stopGoal(convID, "本轮被中止")
+			} else {
+				s.failGoal(convID, fmt.Sprintf("继续执行失败：%v", err))
+			}
+			return
+		}
+		s.recordGoalWorker(convID, name, reply, nextRound)
+	}
+}
+
+func (s *Server) recordGoalWorker(convID, name string, reply backends.Reply, round int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := loadConversation(s.dataDir, convID)
+	if err != nil {
+		return
+	}
+	if text := strings.TrimSpace(reply.Text); text != "" {
+		c.appendMessageHTML("assistant", kindModelReply, text, "model", reply.HTML)
+	}
+	c.appendMessage("system", kindRunFinished,
+		fmt.Sprintf("Goal 第 %d 轮执行完成，继续验收。", round), "completed")
+	c.appendWorkLog(compactDelegateTurn(fmt.Sprintf("Goal 第 %d 轮", round), name, "completed", reply.Text))
+	_ = saveConversation(s.dataDir, c)
+}
+
+func (s *Server) passGoal(convID, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := loadConversation(s.dataDir, convID)
+	if err != nil || c.Goal == nil || !c.Goal.Active {
+		return
+	}
+	c.Goal.Active = false
+	c.Goal.Status = goalStatusPassed
+	c.Goal.LastReason = reason
+	c.Goal.UpdatedAt = time.Now().UTC()
+	c.appendMessage("system", kindNotice,
+		fmt.Sprintf("Goal 已达成（第 %d/%d 轮）：%s", c.Goal.Round, c.Goal.MaxRounds, reason), "goal_passed")
+	c.appendWorkLog(fmt.Sprintf("Goal 达成 | %s", oneLine(reason, 160)))
+	_ = saveConversation(s.dataDir, c)
+}
+
+func (s *Server) failGoal(convID, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := loadConversation(s.dataDir, convID)
+	if err != nil || c.Goal == nil || !c.Goal.Active {
+		return
+	}
+	c.Goal.Active = false
+	c.Goal.Status = goalStatusFailed
+	c.Goal.LastReason = reason
+	c.Goal.UpdatedAt = time.Now().UTC()
+	c.appendMessage("system", kindNotice,
+		fmt.Sprintf("Goal 未达成（第 %d/%d 轮）：%s", c.Goal.Round, c.Goal.MaxRounds, reason), "goal_failed")
+	c.appendWorkLog(fmt.Sprintf("Goal 未达成 | %s", oneLine(reason, 160)))
+	_ = saveConversation(s.dataDir, c)
+}
+
+func (s *Server) stopGoal(convID, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := loadConversation(s.dataDir, convID)
+	if err != nil || c.Goal == nil || !c.Goal.Active {
+		return
+	}
+	c.Goal.Active = false
+	c.Goal.Status = goalStatusStopped
+	c.Goal.LastReason = reason
+	c.Goal.UpdatedAt = time.Now().UTC()
+	c.appendMessage("system", kindNotice, "Goal 已停止："+reason, "goal_stopped")
+	_ = saveConversation(s.dataDir, c)
 }

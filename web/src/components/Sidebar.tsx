@@ -15,6 +15,7 @@ export function Sidebar() {
   const conversations = useStore((s) => s.conversations)
   const currentId = useStore((s) => s.current?.id ?? null)
   const newChat = useStore((s) => s.newChat)
+  const newChatIn = useStore((s) => s.newChatIn)
   const open = useStore((s) => s.open)
   const remove = useStore((s) => s.remove)
   const busy = useStore((s) => s.busy)
@@ -75,8 +76,8 @@ export function Sidebar() {
               <button
                 type="button"
                 className="icon-btn ml-auto h-5 w-5 opacity-60 group-hover/dir:opacity-100"
-                onClick={() => newChat(g.workdir)}
-                title={`在 ${g.workdir} 下新建对话`}
+                onClick={() => void newChatIn(g.workdir)}
+                title={`在 ${g.workdir} 下直接新建对话`}
               >
                 <PlusIcon width={11} height={11} />
               </button>

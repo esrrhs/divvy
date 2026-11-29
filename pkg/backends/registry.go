@@ -216,7 +216,11 @@ func DefaultProfiles() []Profile {
 				Assistant:   `.cr-markdown`,
 				ReplyRoot:   `[data-assistant-content="true"]`,
 				ReplyWidget: `iframe.cr-widget-iframe`,
+				EditorInput: true,
 				Setup: &SetupProfile{
+					NewTaskButton:    `button[aria-label="新建任务"]`,
+					WorkspaceButton:  `button.cr-workspace-picker`,
+					WorkspaceOption:  `^选择本地文件夹$`,
 					PermissionButton: `button.cr-permission-setting`,
 					PermissionFull:   `^允许完全访问$`,
 				},

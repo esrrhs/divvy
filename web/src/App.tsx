@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { NewChatForm } from './components/NewChatForm'
+import { SettingsDialog } from './components/SettingsDialog'
 import { ChatView } from './components/ChatView'
 import { BrandMark } from './components/Brand'
 import { useStore } from './store'
 import { isRunning } from './lib/format'
-import { BotIcon, PanelLeftIcon, PlusIcon, SpinnerIcon, XIcon } from './components/icons'
+import { BotIcon, GearIcon, PanelLeftIcon, PlusIcon, SpinnerIcon, XIcon } from './components/icons'
 
 export default function App() {
   const current = useStore((s) => s.current)
@@ -19,6 +20,7 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [agentsOpen, setAgentsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   useEffect(() => {
     void init()
@@ -63,7 +65,10 @@ export default function App() {
               <PanelLeftIcon width={15} height={15} />
             </button>
           </div>
-          <div className="mt-auto pb-1">
+          <div className="mt-auto flex flex-col items-center gap-0.5 pb-1">
+            <button type="button" className="icon-btn h-8 w-8" onClick={() => setSettingsOpen(true)} title="设置">
+              <GearIcon width={15} height={15} />
+            </button>
             <button
               type="button"
               className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-ink-800"
@@ -144,6 +149,8 @@ export default function App() {
           {current ? <ChatView /> : <NewChatForm />}
         </main>
       </div>
+
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
 
       {error && (
         <div className="fixed bottom-4 right-4 z-50 flex max-w-[420px] items-start gap-2 rounded-lg border border-[#3a3a3a] bg-ink-800 px-3 py-2 text-[12px] text-[#e6e6e6] shadow-2xl">

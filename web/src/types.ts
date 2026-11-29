@@ -36,6 +36,21 @@ export interface ConvMessage {
   created_at: string
 }
 
+export interface Settings {
+  goal_max_rounds: number
+}
+
+export interface GoalState {
+  active: boolean
+  objective: string
+  round: number
+  max_rounds: number
+  status: 'running' | 'passed' | 'failed' | 'stopped' | string
+  last_reason?: string
+  started_at: string
+  updated_at: string
+}
+
 export interface Conversation {
   id: string
   title: string
@@ -50,6 +65,7 @@ export interface Conversation {
   backend_fallback?: string[]
   backend_switches?: BackendSwitch[]
   needs_handoff?: boolean
+  goal?: GoalState
 
   // Live view fields (present while a turn is running).
   context_note?: string

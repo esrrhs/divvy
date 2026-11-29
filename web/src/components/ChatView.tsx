@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import DOMPurify from 'dompurify'
 import { useStore } from '../store'
 import { isRunning } from '../lib/format'
-import type { ConvMessage } from '../types'
+import type { Conversation, ConvMessage } from '../types'
 import { BrandMark } from './Brand'
 import { ArrowUpIcon, BotIcon, ChevronDownIcon, SpinnerIcon, SquareIcon } from './icons'
 
@@ -34,6 +34,38 @@ function InlineCode({ text }: { text: string }) {
         ),
       )}
     </>
+  )
+}
+
+function GoalBanner({ goal, onStop }: { goal: NonNullable<Conversation['goal']>; onStop: () => void }) {
+  const label =
+    goal.status === 'running' ? `第 ${goal.round}/${goal.max_rounds} 轮` : goal.status === 'passed' ? '已达成' : goal.status === 'failed' ? '未达成' : '已停止'
+  return (
+    <div className="shrink-0 border-b border-line bg-ink-850/70">
+      <div className="mx-auto flex max-w-[760px] items-center gap-2 px-5 py-2">
+        <span className="shrink-0 rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-px font-mono text-[10px] text-amber-200/80">
+          GOAL
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-[#d6d6d6]" title={goal.objective}>
+          {goal.objective}
+        </span>
+        <span className="shrink-0 font-mono text-[10px] text-[#8a8a8a]">{label}</span>
+        {goal.active && (
+          <button
+            type="button"
+            onClick={onStop}
+            className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] text-[#a8a8a8] hover:bg-ink-800 hover:text-[#e6e6e6]"
+          >
+            停止
+          </button>
+        )}
+      </div>
+      {goal.last_reason && (
+        <div className="mx-auto max-w-[760px] truncate px-5 pb-1.5 text-[10.5px] text-[#7a7a7a]" title={goal.last_reason}>
+          最近验收：{goal.last_reason}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -115,6 +147,7 @@ const suggestions = [
   '读一遍这个项目，给我一份改进清单',
   '把当前测试跑一遍，并修复失败',
   '实现一个小功能，补上测试',
+  '/goal 修复并跑通全部测试',
 ]
 
 export function ChatView() {
@@ -178,6 +211,9 @@ export function ChatView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {conv.goal && (conv.goal.active || running) && (
+        <GoalBanner goal={conv.goal} onStop={() => void abort()} />
+      )}
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         {messages.length === 0 && !running ? (
           <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col items-center justify-center px-5 py-10">
@@ -242,7 +278,7 @@ export function ChatView() {
               }}
               onKeyDown={onKeyDown}
               disabled={running}
-              placeholder={running ? `${conv.backend} 正在工作…` : `给 ${conv.backend} 安排任务…`}
+              placeholder={running ? `${conv.backend} 正在工作${conv.goal?.active ? '（Goal 循环）' : ''}…` : `给 ${conv.backend} 安排任务，或 /goal <目标> 自动验收…`}
               className="block max-h-[200px] min-h-[64px] w-full resize-none bg-transparent px-3.5 pt-3 text-[13px] leading-6 text-[#e8e8e8] outline-none placeholder:text-[#5c5c5c] disabled:opacity-60"
             />
             <div className="flex items-center gap-1.5 px-2 pb-2">
@@ -297,7 +333,7 @@ export function ChatView() {
             </div>
           </div>
           <p className="mt-1.5 text-center text-[10px] text-[#5c5c5c]">
-            {running ? `${conv.backend} 在自己的窗口里执行，不支持中途插入指令` : '⌘/Ctrl + Enter 发送 · 外部 Agent 执行，divvy 保留对话'}
+            {running ? `${conv.backend} 在自己的窗口里执行，不支持中途插入指令` : '⌘/Ctrl + Enter 发送 · /goal 自动验收循环 · 外部 Agent 执行'}
           </p>
         </div>
       </div>

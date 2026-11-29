@@ -172,6 +172,7 @@ func (s *Server) handleEnsureDirectory(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is not a directory: " + target})
 			return
 		}
+		s.logger.Info("directory ensure", "path", canonicalPath(target), "created", false)
 		writeJSON(w, http.StatusOK, map[string]any{"path": canonicalPath(target), "created": false})
 		return
 	}
@@ -190,5 +191,6 @@ func (s *Server) handleEnsureDirectory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "创建目录失败：" + err.Error()})
 		return
 	}
+	s.logger.Info("directory ensure", "path", canonicalPath(target), "created", true)
 	writeJSON(w, http.StatusOK, map[string]any{"path": canonicalPath(target), "created": true})
 }
