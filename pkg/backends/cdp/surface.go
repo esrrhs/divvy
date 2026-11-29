@@ -3,6 +3,7 @@ package cdp
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type cdpSurface struct {
 	baselineAssistant assistantSnap
 	baselineBody      string
 	prompt            string
+	freshTask         bool
 }
 
 func (s *cdpSurface) Open(ctx context.Context) error {
@@ -37,6 +39,258 @@ func (s *cdpSurface) Open(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (s *cdpSurface) Setup(ctx context.Context, req backends.Request) error {
+	cfg := s.driver.profile.CDP.Setup
+	if cfg == nil {
+		return nil
+	}
+	key := req.ConversationID
+	if key == "" {
+		key = req.WorkDir
+	}
+	d := s.driver
+	fresh := d.sessionConv != key || d.sessionTarget != s.targetID
+	if fresh {
+		started, err := s.startNewTask(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		s.freshTask = started
+		if err := s.ensureWorkspace(ctx, cfg, req.WorkDir); err != nil {
+			return err
+		}
+		d.sessionConv = key
+		d.sessionTarget = s.targetID
+	}
+	return s.ensurePermission(ctx, cfg)
+}
+
+func (s *cdpSurface) startNewTask(ctx context.Context, cfg *backends.SetupProfile) (bool, error) {
+	if strings.TrimSpace(cfg.NewTaskButton) == "" && strings.TrimSpace(cfg.NewTaskText) == "" {
+		return false, nil
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var ok bool
+		var err error
+		if strings.TrimSpace(cfg.NewTaskButton) != "" {
+			ok, err = s.pg.Click(ctx, cfg.NewTaskButton)
+		} else {
+			ok, err = s.pg.ClickText(ctx, cfg.NewTaskText)
+		}
+		if err == nil && ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("找不到新建任务按钮")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := s.driver.waitComposer(ctx, s.pg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupProfile, workdir string) error {
+	workdir = strings.TrimSpace(workdir)
+	base := workspaceBase(workdir)
+	if workdir == "" || base == "" {
+		return nil
+	}
+	if strings.TrimSpace(cfg.WorkspaceButton) == "" && strings.TrimSpace(cfg.WorkspaceButtonText) == "" {
+		return nil
+	}
+	if s.workspaceMatches(ctx, cfg, base) {
+		return nil
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var ok bool
+		var err error
+		if strings.TrimSpace(cfg.WorkspaceButton) != "" {
+			ok, err = s.pg.Click(ctx, cfg.WorkspaceButton)
+		} else {
+			ok, err = s.pg.ClickText(ctx, cfg.WorkspaceButtonText)
+		}
+		if err == nil && ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("找不到工作区/文件夹选择器")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	time.Sleep(400 * time.Millisecond)
+
+	if strings.TrimSpace(cfg.WorkspaceOption) == "" {
+		return fmt.Errorf("未配置工作区选择项")
+	}
+	ok := false
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var err error
+		ok, err = s.pg.ClickText(ctx, cfg.WorkspaceOption)
+		if err == nil && ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("工作区菜单里没有找到 %q", cfg.WorkspaceOption)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if strings.TrimSpace(cfg.WorkspaceInput) != "" {
+		if _, err := s.pg.FillInput(ctx, cfg.WorkspaceInput, base); err != nil {
+			return fmt.Errorf("填写项目名失败：%w", err)
+		}
+	}
+	if strings.TrimSpace(cfg.WorkspacePickButton) != "" {
+		ok = false
+		deadline = time.Now().Add(3 * time.Second)
+		for {
+			var err error
+			ok, err = s.pg.ClickText(ctx, cfg.WorkspacePickButton)
+			if err == nil && ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("没有找到 %q", cfg.WorkspacePickButton)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err := pickNativeFolder(ctx, workdir); err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.WorkspaceConfirm) != "" {
+		ok = false
+		deadline = time.Now().Add(4 * time.Second)
+		for {
+			var err error
+			ok, err = s.pg.ClickText(ctx, cfg.WorkspaceConfirm)
+			if err == nil && ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("没有找到 %q", cfg.WorkspaceConfirm)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if strings.TrimSpace(cfg.WorkspaceTrust) != "" {
+		ok = false
+		deadline = time.Now().Add(4 * time.Second)
+		for {
+			var err error
+			ok, err = s.pg.ClickText(ctx, cfg.WorkspaceTrust)
+			if err == nil && ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("没有找到 %q", cfg.WorkspaceTrust)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	deadline = time.Now().Add(8 * time.Second)
+	for {
+		if s.workspaceMatches(ctx, cfg, base) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("工作区没有切换到 %s", workdir)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func (s *cdpSurface) workspaceMatches(ctx context.Context, cfg *backends.SetupProfile, base string) bool {
+	if strings.TrimSpace(cfg.WorkspaceButton) != "" {
+		if text, err := s.pg.VisibleText(ctx, cfg.WorkspaceButton); err == nil && containsFold(text, base) {
+			return true
+		}
+	}
+	if strings.TrimSpace(cfg.WorkspaceButtonText) != "" {
+		if text, err := s.pg.TextMatch(ctx, cfg.WorkspaceButtonText); err == nil && containsFold(text, base) {
+			return true
+		}
+	}
+	if body, err := s.pg.Body(ctx); err == nil && containsFold(body, base) {
+		return true
+	}
+	return false
+}
+
+func (s *cdpSurface) ensurePermission(ctx context.Context, cfg *backends.SetupProfile) error {
+	full := strings.TrimSpace(cfg.PermissionFull)
+	if full == "" {
+		return nil
+	}
+	re, err := regexp.Compile("(?m)" + full)
+	if err != nil {
+		return fmt.Errorf("permission_full 正则无效：%w", err)
+	}
+	_ = s.pg.PressKey(ctx, "Escape")
+	time.Sleep(200 * time.Millisecond)
+	if body, err := s.pg.Body(ctx); err == nil && re.MatchString(body) {
+		return nil
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var ok bool
+		var err error
+		if strings.TrimSpace(cfg.PermissionButton) != "" {
+			ok, err = s.pg.Click(ctx, cfg.PermissionButton)
+		} else {
+			ok, err = s.pg.ClickText(ctx, cfg.PermissionButtonText)
+		}
+		if err == nil && ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("找不到权限设置")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		ok, err := s.pg.ClickText(ctx, full)
+		if err == nil && ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("权限菜单里没有找到 %q", full)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if body, err := s.pg.Body(ctx); err != nil || !re.MatchString(body) {
+		return fmt.Errorf("权限没有切换到 %s", full)
+	}
+	return nil
+}
+
+func workspaceBase(path string) string {
+	path = strings.TrimRight(path, `/\`)
+	i := strings.LastIndexAny(path, `/\`)
+	if i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+func containsFold(text, sub string) bool {
+	return sub != "" && strings.Contains(strings.ToLower(text), strings.ToLower(sub))
 }
 
 func (s *cdpSurface) Begin(ctx context.Context) (bool, backends.Observation, error) {
@@ -59,7 +313,7 @@ func (s *cdpSurface) Begin(ctx context.Context) (bool, backends.Observation, err
 		return false, backends.Observation{}, err
 	}
 	buttons := strings.Join(chrome.Buttons, "\n")
-	fresh := s.driver.threadKey == "" || s.driver.threadKey != s.targetID
+	fresh := s.freshTask || s.driver.threadKey == "" || s.driver.threadKey != s.targetID
 	return fresh, backends.Observation{
 		Busy:   s.driver.busy.Match(buttons),
 		Chrome: buttons,

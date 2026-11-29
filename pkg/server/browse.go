@@ -123,3 +123,72 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		"truncated": truncated,
 	})
 }
+
+type ensureDirectoryRequest struct {
+	Path   string `json:"path"`
+	Parent string `json:"parent"`
+	Name   string `json:"name"`
+}
+
+// handleEnsureDirectory creates the final directory if missing and returns
+// its canonical path. Existing directories are a no-op. The parent must
+// already exist so a typo cannot silently create a deep tree.
+func (s *Server) handleEnsureDirectory(w http.ResponseWriter, r *http.Request) {
+	var req ensureDirectoryRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	var target string
+	if name := strings.TrimSpace(req.Name); name != "" {
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "文件夹名不能包含路径分隔符"})
+			return
+		}
+		parent, err := resolveExistingDir(req.Parent)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "父目录不可用：" + err.Error()})
+			return
+		}
+		target = filepath.Join(parent, name)
+	} else {
+		raw := strings.TrimSpace(req.Path)
+		if raw == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "directory path is required"})
+			return
+		}
+		abs, err := filepath.Abs(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "resolve path: " + err.Error()})
+			return
+		}
+		target = filepath.Clean(abs)
+	}
+
+	info, err := os.Stat(target)
+	if err == nil {
+		if !info.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is not a directory: " + target})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"path": canonicalPath(target), "created": false})
+		return
+	}
+	if !os.IsNotExist(err) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "stat " + target + ": " + err.Error()})
+		return
+	}
+
+	parent := filepath.Dir(target)
+	parentInfo, perr := os.Stat(parent)
+	if perr != nil || !parentInfo.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "父目录不存在，请先创建：" + parent})
+		return
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "创建目录失败：" + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": canonicalPath(target), "created": true})
+}

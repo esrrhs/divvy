@@ -134,6 +134,14 @@ func (f *fakePage) RichReply(context.Context, string, string) (string, error) {
 	return "", nil
 }
 
+func (f *fakePage) ClickText(context.Context, string) (bool, error) { return false, nil }
+
+func (f *fakePage) TextMatch(context.Context, string) (string, error) { return "", nil }
+
+func (f *fakePage) FillInput(context.Context, string, string) (bool, error) { return false, nil }
+
+func (f *fakePage) VisibleText(context.Context, string) (string, error) { return "", nil }
+
 func (f *fakePage) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

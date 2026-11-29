@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/backend", s.handleSetConversationBackend)
 	mux.HandleFunc("POST /api/conversations/{id}/abort", s.handleAbortConversation)
 	mux.HandleFunc("GET /api/browse", s.handleBrowse)
+	mux.HandleFunc("POST /api/directories", s.handleEnsureDirectory)
 	mux.HandleFunc("/", s.handleStatic)
 	return s.hostGuard(s.tokenGuard(mux))
 }

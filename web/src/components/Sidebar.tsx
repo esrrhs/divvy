@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store'
+import { groupByWorkdir } from '../lib/group'
 import { isRunning, shortPath, timeAgo } from '../lib/format'
-import { MessageIcon, PlusIcon, SearchIcon, SpinnerIcon, TrashIcon } from './icons'
-
-function bucketOf(iso: string, today: number, yesterday: number): string {
-  const t = Date.parse(iso)
-  if (Number.isNaN(t)) return '更早'
-  if (t >= today) return '今天'
-  if (t >= yesterday) return '昨天'
-  return '更早'
-}
+import {
+  FolderIcon,
+  MessageIcon,
+  PlusIcon,
+  SearchIcon,
+  SpinnerIcon,
+  TrashIcon,
+} from './icons'
 
 export function Sidebar() {
   const conversations = useStore((s) => s.conversations)
@@ -21,31 +21,7 @@ export function Sidebar() {
   const [query, setQuery] = useState('')
   const [deleting, setDeleting] = useState<string | null>(null)
 
-  const groups = useMemo(() => {
-    const now = new Date()
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-    const yesterday = today - 86_400_000
-    const q = query.trim().toLowerCase()
-    const filtered = conversations.filter((c) => {
-      if (!q) return true
-      return (
-        c.title.toLowerCase().includes(q) ||
-        c.workdir.toLowerCase().includes(q) ||
-        c.backend.toLowerCase().includes(q)
-      )
-    })
-    const order = ['今天', '昨天', '更早']
-    const map = new Map<string, typeof filtered>()
-    for (const c of filtered) {
-      const key = bucketOf(c.updated_at, today, yesterday)
-      const list = map.get(key) ?? []
-      list.push(c)
-      map.set(key, list)
-    }
-    return order
-      .filter((k) => map.has(k))
-      .map((label) => ({ label, items: map.get(label) ?? [] }))
-  }, [conversations, query])
+  const groups = useMemo(() => groupByWorkdir(conversations, query), [conversations, query])
 
   async function onDelete(id: string, title: string) {
     if (!window.confirm(`删除对话「${title}」？上层记录会一并删除。`)) return
@@ -58,7 +34,7 @@ export function Sidebar() {
     <aside className="flex w-[260px] shrink-0 flex-col border-r border-line bg-ink-850">
       <div className="flex items-center justify-between px-3 pb-1 pt-3">
         <span className="text-[10.5px] font-medium uppercase tracking-[0.1em] text-[#7a7a7a]">
-          Chats
+          目录
         </span>
         <button type="button" className="icon-btn h-6 w-6" onClick={() => newChat()} title="新对话">
           <PlusIcon width={14} height={14} />
@@ -71,7 +47,7 @@ export function Sidebar() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索对话"
+            placeholder="搜索对话或目录"
             className="w-full bg-transparent text-[11.5px] text-[#d0d0d0] outline-none placeholder:text-[#5c5c5c]"
           />
         </div>
@@ -80,13 +56,36 @@ export function Sidebar() {
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 && (
           <p className="px-2 py-8 text-center text-[11.5px] leading-relaxed text-[#6f6f6f]">
-            {query ? '没有匹配的对话' : '还没有对话，点 + 开始'}
+            {query ? '没有匹配的对话' : '还没有目录，点 + 创建目录并开始'}
           </p>
         )}
         {groups.map((g) => (
-          <div key={g.label} className="mb-1">
-            <div className="px-2 pb-1 pt-3 text-[10px] font-medium uppercase tracking-[0.08em] text-[#666666]">
-              {g.label}
+          <div key={g.workdir} className="mb-2">
+            <div className="group/dir flex items-center gap-1.5 px-2 pb-0.5 pt-3">
+              <FolderIcon width={12} height={12} className="shrink-0 text-[#7a7a7a]" />
+              <span
+                className="min-w-0 truncate text-[11px] font-medium text-[#c9c9c9]"
+                title={g.workdir}
+              >
+                {g.name}
+              </span>
+              <span className="shrink-0 rounded bg-ink-800 px-1 text-[9.5px] text-[#6f6f6f]">
+                {g.items.length}
+              </span>
+              <button
+                type="button"
+                className="icon-btn ml-auto h-5 w-5 opacity-60 group-hover/dir:opacity-100"
+                onClick={() => newChat(g.workdir)}
+                title={`在 ${g.workdir} 下新建对话`}
+              >
+                <PlusIcon width={11} height={11} />
+              </button>
+            </div>
+            <div
+              className="truncate px-2 pb-1 font-mono text-[9.5px] text-[#5f5f5f]"
+              title={g.workdir}
+            >
+              {shortPath(g.workdir)}
             </div>
             <ul>
               {g.items.map((c) => {
@@ -103,16 +102,24 @@ export function Sidebar() {
                       }`}
                     >
                       <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[#6f6f6f]">
-                        {running ? <SpinnerIcon width={11} height={11} /> : <MessageIcon width={13} height={13} />}
+                        {running ? (
+                          <SpinnerIcon width={11} height={11} />
+                        ) : (
+                          <MessageIcon width={13} height={13} />
+                        )}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className={`block truncate text-[12px] ${active ? 'text-[#f0f0f0]' : 'text-[#d0d0d0]'}`}>
+                        <span
+                          className={`block truncate text-[12px] ${
+                            active ? 'text-[#f0f0f0]' : 'text-[#d0d0d0]'
+                          }`}
+                        >
                           {c.title}
                         </span>
                         <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-[#6b6b6b]">
-                          <span className="truncate font-mono">{shortPath(c.workdir)}</span>
-                          <span>·</span>
-                          <span className="shrink-0">{c.backend_auto ? `auto · ${c.backend}` : c.backend}</span>
+                          <span className="shrink-0">
+                            {c.backend_auto ? `auto · ${c.backend}` : c.backend}
+                          </span>
                           <span className="ml-auto shrink-0">{timeAgo(c.updated_at)}</span>
                         </span>
                       </span>

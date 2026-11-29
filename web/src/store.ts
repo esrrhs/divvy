@@ -8,6 +8,7 @@ interface AppState {
   platform: string
   defaultBackend: string
   defaultWorkdir: string
+  preferredWorkdir: string
   current: Conversation | null
   desiredId: string | null
   loading: boolean
@@ -19,7 +20,7 @@ interface AppState {
   refreshConversations: () => Promise<void>
   refreshCurrent: () => Promise<void>
   open: (id: string) => Promise<void>
-  newChat: () => void
+  newChat: (workdir?: string) => void
   create: (input: CreateConversationInput) => Promise<boolean>
   send: (text: string) => Promise<boolean>
   abort: () => Promise<boolean>
@@ -38,6 +39,7 @@ export const useStore = create<AppState>((set, get) => ({
   platform: '',
   defaultBackend: '',
   defaultWorkdir: '',
+  preferredWorkdir: '',
   current: null,
   desiredId: null,
   loading: false,
@@ -90,19 +92,31 @@ export const useStore = create<AppState>((set, get) => ({
     try {
       const c = await api.getConversation(id)
       if (get().desiredId !== id) return
-      set({ current: c, loading: false })
+      set({ current: c, loading: false, preferredWorkdir: c.workdir })
     } catch (e) {
       if (get().desiredId === id) set({ loading: false, error: errText(e) })
     }
   },
 
-  newChat: () => set({ current: null, desiredId: null, error: null }),
+  newChat: (workdir) =>
+    set((s) => ({
+      current: null,
+      desiredId: null,
+      error: null,
+      preferredWorkdir: workdir ?? s.current?.workdir ?? s.preferredWorkdir,
+    })),
 
   create: async (input) => {
     set({ busy: true, error: null })
     try {
       const c = await api.createConversation(input)
-      set({ current: c, desiredId: c.id, busy: false, conversations: [c, ...get().conversations] })
+      set({
+        current: c,
+        desiredId: c.id,
+        busy: false,
+        preferredWorkdir: c.workdir,
+        conversations: [c, ...get().conversations],
+      })
       void get().refreshConversations()
       return true
     } catch (e) {

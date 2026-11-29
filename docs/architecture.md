@@ -19,7 +19,8 @@ web/                 React UI；构建产物 web/dist 被 go:embed 进二进制
 ## 一次对话的生命周期
 
 ```
-POST /api/conversations           创建对话：workdir + 执行者 + 备选链
+POST /api/directories             确保工作目录存在（不存在则创建，父目录需存在）
+POST /api/conversations           创建对话：workdir + 执行者 + 备选链（目录必须存在）
 POST /api/conversations/{id}/messages
   └─ startDelegateTurn
        ├─ 校验执行者可用

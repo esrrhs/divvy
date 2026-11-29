@@ -400,7 +400,7 @@ func (s *Server) startDelegateTurn(c *Conversation, userText string) error {
 		return saveErr
 	}
 
-	go s.runDelegateLoop(ctx, c.ID, run, drv, name, prompt, handoff, force, lockKey)
+	go s.runDelegateLoop(ctx, c.ID, run, drv, name, prompt, handoff, force, lockKey, c.WorkDir)
 	return nil
 }
 
@@ -422,7 +422,7 @@ func (s *Server) releaseWorkdir(convID, key string) {
 // runDelegateLoop executes the turn, and on an exhausted quota walks the
 // configured fallback chain: switch backend, rebuild the handoff, replay the
 // same request.
-func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backendRun, drv backends.Driver, name, prompt, handoff string, force bool, lockKey string) {
+func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backendRun, drv backends.Driver, name, prompt, handoff string, force bool, lockKey, workdir string) {
 	defer func() {
 		s.removeBackendRun(convID, run)
 		s.releaseWorkdir(convID, lockKey)
@@ -435,9 +435,11 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 
 	for {
 		reply, err := currentDriver.Turn(ctx, backends.Request{
-			Prompt:       prompt,
-			Handoff:      currentHandoff,
-			ForceHandoff: currentForce,
+			Prompt:         prompt,
+			Handoff:        currentHandoff,
+			ForceHandoff:   currentForce,
+			ConversationID: convID,
+			WorkDir:        workdir,
 		}, run.apply)
 		if err == nil {
 			s.finishDelegateTurn(convID, currentName, reply, nil)

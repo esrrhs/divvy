@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import type { FsEntry } from '../types'
-import { FolderIcon, SpinnerIcon, XIcon } from './icons'
+import { FolderIcon, PlusIcon, SpinnerIcon, XIcon } from './icons'
 
 export function DirPicker({
   initial,
@@ -17,6 +17,10 @@ export function DirPicker({
   const [entries, setEntries] = useState<FsEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [createBusy, setCreateBusy] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   async function load(p: string) {
     setLoading(true)
@@ -26,10 +30,28 @@ export function DirPicker({
       setPath(res.path)
       setParent(res.parent)
       setEntries(res.entries)
+      setCreating(false)
+      setNewName('')
+      setCreateError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function createHere() {
+    const name = newName.trim()
+    if (!name || !path || createBusy) return
+    setCreateBusy(true)
+    setCreateError(null)
+    try {
+      const res = await api.createDirectory(path, name)
+      onSelect(res.path)
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCreateBusy(false)
     }
   }
 
@@ -43,13 +65,61 @@ export function DirPicker({
       <div className="flex max-h-[80vh] w-full max-w-[540px] flex-col overflow-hidden rounded-xl border border-line bg-ink-850 shadow-2xl">
         <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
           <FolderIcon width={14} height={14} className="text-[#8a8a8a]" />
-          <h3 className="text-[12px] font-medium text-[#e6e6e6]">选择项目目录</h3>
+          <h3 className="text-[12px] font-medium text-[#e6e6e6]">选择或新建项目目录</h3>
           <button onClick={onClose} className="icon-btn ml-auto h-7 w-7" aria-label="关闭">
             <XIcon width={13} height={13} />
           </button>
         </div>
         <div className="border-b border-line px-4 py-2 font-mono text-[11px] text-[#9a9a9a]">
           {path}
+        </div>
+        <div className="border-b border-line px-4 py-2">
+          {creating ? (
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void createHere()
+              }}
+            >
+              <FolderIcon width={13} height={13} className="shrink-0 text-[#6f6f6f]" />
+              <input
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="新文件夹名"
+                className="min-w-0 flex-1 rounded border border-line bg-ink-950 px-2 py-1 text-[11.5px] text-[#d6d6d6] outline-none placeholder:text-[#5c5c5c]"
+              />
+              <button
+                type="submit"
+                disabled={!newName.trim() || createBusy}
+                className="btn-primary h-7 px-2 text-[11px]"
+              >
+                {createBusy ? <SpinnerIcon width={11} height={11} /> : '创建并选择'}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost h-7 px-2 text-[11px]"
+                onClick={() => {
+                  setCreating(false)
+                  setNewName('')
+                  setCreateError(null)
+                }}
+              >
+                取消
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="flex items-center gap-1.5 text-[11px] text-[#a8a8a8] hover:text-[#e6e6e6]"
+              onClick={() => setCreating(true)}
+            >
+              <PlusIcon width={12} height={12} />
+              新建文件夹
+            </button>
+          )}
+          {createError && <p className="mt-1 text-[10.5px] text-rose-300">{createError}</p>}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {loading ? (

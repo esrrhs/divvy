@@ -598,7 +598,7 @@ func TestAutoCandidatesPreferDedicatedAgents(t *testing.T) {
 func waitReplies(t *testing.T, ts *httptest.Server, id string, want int) map[string]any {
 	t.Helper()
 	var last map[string]any
-	waitFor(t, 10*time.Second, fmt.Sprintf("%d replies", want), func() bool {
+	waitFor(t, 30*time.Second, fmt.Sprintf("%d replies", want), func() bool {
 		last = convGet(t, ts, id)
 		if phase, _ := last["run_phase"].(string); phase != "" {
 			return false

@@ -59,6 +59,13 @@ type RichRenderer interface {
 	RichHTML(ctx context.Context) (string, error)
 }
 
+// SessionSetup is an optional Surface capability. RunTurn calls it after
+// Open and before the baseline: the driver may start a new app task, open
+// the conversation's folder, and enforce full-access permissions.
+type SessionSetup interface {
+	Setup(ctx context.Context, req Request) error
+}
+
 // Matcher is a compiled set of regular expressions.
 type Matcher struct {
 	res []*regexp.Regexp
@@ -101,6 +108,12 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 		return reply, asUnavailable(err)
 	}
 	defer func() { _ = s.Close() }()
+
+	if su, ok := s.(SessionSetup); ok {
+		if err := su.Setup(ctx, req); err != nil {
+			return reply, asUnavailable(fmt.Errorf("准备 %s 会话失败：%w", p.Name, err))
+		}
+	}
 
 	fresh, initial, err := s.Begin(ctx)
 	if err != nil {

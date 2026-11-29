@@ -75,6 +75,11 @@ export interface BrowseResponse {
   truncated: boolean
 }
 
+export interface DirectoryResponse {
+  path: string
+  created: boolean
+}
+
 export interface CreateConversationInput {
   workdir: string
   backend: string

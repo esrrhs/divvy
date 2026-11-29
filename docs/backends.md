@@ -136,6 +136,27 @@ server、Web UI、切换/额度逻辑都不用改。
 
 同一个应用连续对话时只发新请求；divvy 重启、窗口换了、或 profile 设了 `always_handoff` 时会重新带上摘要和完整记录路径。
 
+
+## 工作区与权限预置
+
+每个新会话第一次交给某个底层应用时，divvy 会先在该应用里建立干净任务，再设置工作区和完全访问权限，然后才输入本轮请求。同一会话后续轮次复用该任务；切换到别的应用/会话时重新准备。权限每一项都会复查，发现被改回非完全访问会自动改回。
+
+profile 里通过 `setup` 配置（前三项支持 CSS 选择器，其余是可见文本正则）：
+
+| 字段 | 含义 |
+|---|---|
+| `new_task_button` / `new_task_text` | 新建任务按钮 |
+| `workspace_button` / `workspace_button_text` | 当前工作区/项目选择器 |
+| `workspace_option` | 菜单里的“新建项目/选择本地文件夹”等入口 |
+| `workspace_input` | 自定义创建项目弹窗里的名称输入框 |
+| `workspace_pick_button` / `workspace_confirm` / `workspace_trust` | 弹窗里的“添加本地文件夹/创建项目/信任文件夹”等步骤 |
+| `permission_button` / `permission_button_text` | 权限下拉入口 |
+| `permission_full` | 完全访问选项文本（WorkBuddy“允许完全访问”、DuMate“完全访问”、MiniMax“始终授权”、Trae“完全访问”） |
+
+原生文件夹选择由 `folder_pick.ps1` 完成：聚焦系统目录框 → 地址栏粘贴工作目录 → 确认 → 恢复剪贴板。已验证 DuMate / MiniMax / Trae 能从零创建/切换工作区并完成一轮对话。
+
+WorkBuddy 首页 composer 是 Slate 欢迎输入，窗口隐藏时合成输入不会进入编辑器；当前只自动确保“允许完全访问”，工作区选择保留手动。Qoder 走 GUI 驱动，工作区/权限预置尚未接入。
+
 ## 内置应用
 
 内置的 `qoder` / `workbuddy` / `trae` / `dumate` / `minimax` 只是常见进程名、窗口标题和安装路径的起点；窗口不存在时 divvy 会按 `launch` 自动启动应用。不同版本/汉化/企业定制可能不同，用配置文件覆盖（`<datadir>/backends.json` 或 `-backends-config`）：

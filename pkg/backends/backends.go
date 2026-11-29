@@ -42,6 +42,11 @@ type Request struct {
 	ForceHandoff bool
 	// Timeout bounds the whole turn; zero falls back to the profile.
 	Timeout time.Duration
+	// ConversationID identifies the upper conversation. Drivers use it to
+	// decide when a new app task/workspace session is needed.
+	ConversationID string
+	// WorkDir is the project directory the app task must work in.
+	WorkDir string
 }
 
 // Update is a progress notification emitted while a turn runs.
@@ -148,6 +153,9 @@ type CDPProfile struct {
 	// NewChatButton is a CSS selector clicked when the composer is not visible
 	// after Open (apps that show a task list first).
 	NewChatButton string `json:"new_chat_button,omitempty"`
+	// Setup configures the app task before the first prompt: new task,
+	// workspace folder, and full-access permission.
+	Setup *SetupProfile `json:"setup,omitempty"`
 	// ReplyRoot is a CSS selector for the whole assistant message. When set,
 	// Assistant text is joined from all matching content blocks inside the
 	// newest root instead of taking only the last block.
@@ -156,6 +164,24 @@ type CDPProfile struct {
 	// (for example a Mermaid iframe). Each widget is captured as an image and
 	// inlined into the rich reply HTML.
 	ReplyWidget string `json:"reply_widget,omitempty"`
+}
+
+// SetupProfile describes how to start a clean app task for a conversation
+// and put it in the right folder with full access. Text fields are regular
+// expressions matched against visible controls.
+type SetupProfile struct {
+	NewTaskButton        string `json:"new_task_button,omitempty"`
+	NewTaskText          string `json:"new_task_text,omitempty"`
+	WorkspaceButton      string `json:"workspace_button,omitempty"`
+	WorkspaceButtonText  string `json:"workspace_button_text,omitempty"`
+	WorkspaceOption      string `json:"workspace_option,omitempty"`
+	WorkspaceInput       string `json:"workspace_input,omitempty"`
+	WorkspacePickButton  string `json:"workspace_pick_button,omitempty"`
+	WorkspaceConfirm     string `json:"workspace_confirm,omitempty"`
+	WorkspaceTrust       string `json:"workspace_trust,omitempty"`
+	PermissionButton     string `json:"permission_button,omitempty"`
+	PermissionButtonText string `json:"permission_button_text,omitempty"`
+	PermissionFull       string `json:"permission_full,omitempty"`
 }
 
 // InputProfile controls how the prompt is delivered.

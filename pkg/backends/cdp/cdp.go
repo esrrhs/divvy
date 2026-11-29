@@ -56,6 +56,10 @@ type page interface {
 	PressKey(ctx context.Context, key string) error
 	Body(ctx context.Context) (string, error)
 	RichReply(ctx context.Context, rootSel, widgetSel string) (string, error)
+	ClickText(ctx context.Context, pattern string) (bool, error)
+	TextMatch(ctx context.Context, pattern string) (string, error)
+	VisibleText(ctx context.Context, selector string) (string, error)
+	FillInput(ctx context.Context, selector, text string) (bool, error)
 	Close() error
 }
 
@@ -67,8 +71,10 @@ type Driver struct {
 	quota   *backends.Matcher
 	busy    *backends.Matcher
 
-	mu        sync.Mutex
-	threadKey string
+	mu            sync.Mutex
+	threadKey     string
+	sessionConv   string
+	sessionTarget string
 
 	// connect is a test seam; New installs the real CDP connector.
 	connect func(ctx context.Context) (page, string, error)
@@ -502,6 +508,86 @@ func (p *wsPage) Assistant(ctx context.Context) (assistantSnap, error) {
 		return assistantSnap{}, err
 	}
 	return snap, nil
+}
+
+func (p *wsPage) ClickText(ctx context.Context, pattern string) (bool, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  const re = new RegExp(%s);
+  const visible = [...document.querySelectorAll('button,[role="button"],li,div,span,a')]
+    .filter(e => e.offsetParent !== null && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim()));
+  const preferred = visible.filter(e => e.tagName === 'BUTTON' || e.getAttribute('role') === 'button');
+  const target = preferred.length ? preferred[preferred.length - 1] : visible[visible.length - 1];
+  if (!target) return false;
+  target.click();
+  return true;
+} catch (err) { return false; } })()`, q(pattern))
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	if err := json.Unmarshal(raw, &ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+func (p *wsPage) TextMatch(ctx context.Context, pattern string) (string, error) {
+	expr := fmt.Sprintf(`(() => {
+  const re = new RegExp(%s);
+  const els = [...document.querySelectorAll('button,[role="button"],li,div,span,a')]
+    .filter(e => e.offsetParent !== null && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim()));
+  return els.length ? (els[els.length - 1].innerText || '').trim() : '';
+})()`, q(pattern))
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return "", err
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+func (p *wsPage) FillInput(ctx context.Context, selector, text string) (bool, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  const el = [...document.querySelectorAll(%s)].find(e => e.offsetParent !== null);
+  if (!el) return false;
+  el.focus();
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setter.call(el, %s);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+} catch (err) { return false; } })()`, q(selector), q(text))
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	if err := json.Unmarshal(raw, &ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+func (p *wsPage) VisibleText(ctx context.Context, selector string) (string, error) {
+	expr := fmt.Sprintf(`(() => {
+  const els = [...document.querySelectorAll(%s)].filter(e => e.offsetParent !== null);
+  return els.map(e => (e.innerText || '').trim()).filter(Boolean).join('
+');
+})()`, q(selector))
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return "", err
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", err
+	}
+	return s, nil
 }
 
 // RichReply returns the newest assistant message as HTML. When widgetSel is
