@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/esrrhs/divvy/pkg/backends"
-	"github.com/esrrhs/divvy/web"
 )
 
 func newTestServer(t *testing.T, opts ...Option) (*Server, *httptest.Server) {
@@ -433,13 +432,9 @@ func TestBrowseListsDirectories(t *testing.T) {
 	}
 }
 
-func TestStaticServesEmbeddedUI(t *testing.T) {
-	dist, ok := web.DistFS()
-	if !ok {
-		t.Fatal("embedded web/dist missing index.html; run `make web-build`")
-	}
+func TestStaticServesPlaceholder(t *testing.T) {
 	alpha := backends.NewScripted("alpha")
-	s, err := New(t.TempDir(), WithToken("test-token"), WithStatic(dist), WithBackends(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
+	s, err := New(t.TempDir(), WithToken("test-token"), WithBackends(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,8 +450,8 @@ func TestStaticServesEmbeddedUI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	if !strings.Contains(string(body), `<div id="root">`) {
-		t.Fatalf("unexpected UI shell: %.200s", body)
+	if !strings.Contains(string(body), `当前窗口显示内置占位页`) {
+		t.Fatalf("unexpected placeholder: %.200s", body)
 	}
 }
 

@@ -23,7 +23,6 @@ import (
 	"github.com/esrrhs/divvy/pkg/backends/gui"
 	"github.com/esrrhs/divvy/pkg/desktop"
 	"github.com/esrrhs/divvy/pkg/server"
-	webui "github.com/esrrhs/divvy/web"
 )
 
 // version is overridable with -ldflags "-X main.version=...".
@@ -147,9 +146,6 @@ func run(args []string) error {
 		server.WithWorkdir(wd),
 		server.WithBackends(reg, *backend, splitList(*fallback)),
 		server.WithLogger(logger),
-	}
-	if dist, ok := webui.DistFS(); ok {
-		opts = append(opts, server.WithStatic(dist))
 	}
 	srv, err := server.New(*datadir, opts...)
 	if err != nil {

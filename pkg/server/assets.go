@@ -5,9 +5,8 @@ import (
 	"io/fs"
 )
 
-// placeholderFS holds the fallback homepage served when no built frontend
-// (web/dist) is embedded. It keeps `go build ./...` green in a Go-only
-// environment (NFR-2): the real assets are injected by the release/CI build.
+// placeholderFS holds the built-in homepage shown by the desktop window
+// and browser mode.
 //
 //go:embed placeholder/index.html
 var placeholderFS embed.FS

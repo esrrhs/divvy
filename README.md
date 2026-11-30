@@ -104,7 +104,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 ## 单 exe
 
-- `web/dist` 已提交并 `go:embed` 进二进制；桌面窗口用系统 WebView2 运行时（Windows 10/11 自带），不依赖 Node、外部浏览器或 sidecar。运行日志在 `<datadir>/divvy.log`。
+- 当前窗口显示内置占位页；桌面窗口用系统 WebView2 运行时（Windows 10/11 自带），不依赖 Node、外部浏览器或 sidecar。运行日志在 `<datadir>/divvy.log`。
 - 数据（对话 JSON）在用户数据目录；`-datadir` 可改。
 - 跨平台构建：`GOOS=windows GOARCH=amd64 go build ./cmd/divvy`（UI 与 Windows 驱动可编译；窗口驱动目前仅 Windows 生效）。
 - `make build-windows` 直接产出 `bin/divvy.exe`。
@@ -121,13 +121,12 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 ## 开发
 
 ```bash
-cd web && npm ci && npm test && npm run build   # 前端
 make test                                        # Go 测试
 make vet                                         # go vet
 make build                                       # 单 exe 到 bin/
 ```
 
-CI 会校验 `web/dist` 与源码一致、跨平台编译、`go vet`、race 与前端测试。
+CI 会校验跨平台编译、`go vet`、Go 测试、race 与 lint。
 
 ## License
 

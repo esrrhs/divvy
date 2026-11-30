@@ -11,7 +11,7 @@ cmd/divvy            单 exe 入口：flag、用户数据目录、注册驱动�
             ├─ Surface / RunTurn   动作接口与轮次策略（surface.go）
             ├─ gui                 Windows UI Automation 适配器
             └─ cdp                 Chrome DevTools Protocol 适配器
-web/                 React UI；构建产物 web/dist 被 go:embed 进二进制
+pkg/server/placeholder/  内置占位页
 ```
 
 依赖方向：`backends` 不依赖 `server`；`server` 通过 `Driver` 接口调用它。平台适配器只实现 `Surface` 的动作（Open/Begin/Draft/Write/Submit/Observe/Close），交接、轮询、稳定、实时输出、额度、截断都在 `RunTurn` 里；接新平台不需要改 server/UI。
@@ -85,7 +85,7 @@ POST /api/conversations/{id}/messages
 
 ## 单 exe 与数据
 
-- `web/dist` 提交在仓库里并 `go:embed`；运行时不带任何前端文件。
+- 当前窗口显示内置占位页；运行时不带任何外部前端文件。
 - 对话存在用户数据目录：Windows `%APPDATA%\divvy`，macOS `~/Library/Application Support/divvy`，Linux `~/.config/divvy`（`DIVVY_DATA` 可覆盖）。
 - 启动默认打开原生 WebView2 桌面窗口；`-web` 退回浏览器，`-no-open` 用于服务器/CI。loopback + 一次性 token + Host allowlist 防止别的页面调用 API。
 
