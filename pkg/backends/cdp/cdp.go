@@ -257,7 +257,10 @@ func (d *Driver) listTargets(ctx context.Context) ([]Target, error) {
 
 func (d *Driver) dial(ctx context.Context, t Target) (page, string, error) {
 	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 5 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, t.WebSocketDebuggerURL, nil)
+	conn, resp, err := dialer.DialContext(ctx, t.WebSocketDebuggerURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: 连接调试页面失败：%v", backends.ErrUnavailable, err)
 	}

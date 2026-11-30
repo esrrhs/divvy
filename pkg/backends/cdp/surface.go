@@ -174,7 +174,6 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		}
 	}
 	if strings.TrimSpace(cfg.WorkspacePickButton) != "" {
-		ok = false
 		deadline = time.Now().Add(3 * time.Second)
 		for {
 			var err error
@@ -195,7 +194,6 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		return err
 	}
 	if strings.TrimSpace(cfg.WorkspaceConfirm) != "" {
-		ok = false
 		deadline = time.Now().Add(4 * time.Second)
 		for {
 			var err error
@@ -210,7 +208,6 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		}
 	}
 	if strings.TrimSpace(cfg.WorkspaceTrust) != "" {
-		ok = false
 		deadline = time.Now().Add(4 * time.Second)
 		for {
 			var err error

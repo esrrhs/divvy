@@ -38,7 +38,10 @@ func TestManualRichReplyWorkBuddy(t *testing.T) {
 	if wsURL == "" {
 		t.Fatal("no WorkBuddy page target")
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

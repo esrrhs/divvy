@@ -4,13 +4,17 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 )
 
+// errDesktopUnsupported is the platform capability error returned on non-Windows systems.
+var errDesktopUnsupported = errors.New("桌面窗口仅支持 Windows；请使用 -web 在浏览器中打开")
+
 func Run(context.Context, string, string, string, bool) error {
-	return fmt.Errorf("桌面窗口仅支持 Windows；请使用 -web 在浏览器中打开")
+	return errDesktopUnsupported
 }
 
 func ShowError(title, message string) {
