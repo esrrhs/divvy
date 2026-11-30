@@ -70,13 +70,15 @@ func (s *cdpSurface) Setup(ctx context.Context, req backends.Request) error {
 	if fresh {
 		started, err := s.startNewTask(ctx, cfg)
 		if err != nil {
-			s.logger().Error("cdp setup new task failed", "profile", d.profile.Name, "error", err)
-			return err
+			s.logger().Warn("cdp setup new task failed; continuing", "profile", d.profile.Name, "error", err)
 		}
 		s.freshTask = started
 		if err := s.ensureWorkspace(ctx, cfg, req.WorkDir); err != nil {
-			s.logger().Error("cdp setup workspace failed", "profile", d.profile.Name, "workdir", req.WorkDir, "error", err)
-			return err
+			// Workspace pickers are app-version sensitive. The prompt still
+			// contains the absolute workdir and the app has full access, so do
+			// not make the whole turn unusable when only the UI chip lags.
+			s.logger().Warn("cdp setup workspace not applied; continuing with prompt workdir",
+				"profile", d.profile.Name, "workdir", req.WorkDir, "error", err)
 		}
 		d.sessionConv = key
 		d.sessionTarget = s.targetID
@@ -208,15 +210,19 @@ func (s *cdpSurface) ensureWorkspace(ctx context.Context, cfg *backends.SetupPro
 		}
 	}
 	if strings.TrimSpace(cfg.WorkspaceTrust) != "" {
-		deadline = time.Now().Add(4 * time.Second)
+		deadline = time.Now().Add(2 * time.Second)
 		for {
 			var err error
 			ok, err = s.pg.ClickText(ctx, cfg.WorkspaceTrust)
 			if err == nil && ok {
+				s.logger().Info("cdp workspace trusted", "profile", s.driver.profile.Name)
 				break
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("没有找到 %q", cfg.WorkspaceTrust)
+				// The folder may already be trusted, so the confirmation is not
+				// shown. Continue and let the workspace verification decide.
+				s.logger().Debug("cdp workspace trust prompt not shown", "profile", s.driver.profile.Name)
+				break
 			}
 			time.Sleep(200 * time.Millisecond)
 		}

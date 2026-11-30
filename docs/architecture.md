@@ -14,7 +14,17 @@ cmd/divvy            单 exe 入口：flag、用户数据目录、注册驱动�
 pkg/server/placeholder/  内置占位页
 ```
 
-依赖方向：`backends` 不依赖 `server`；`server` 通过 `Driver` 接口调用它。平台适配器只实现 `Surface` 的动作（Open/Begin/Draft/Write/Submit/Observe/Close），交接、轮询、稳定、实时输出、额度、截断都在 `RunTurn` 里；接新平台不需要改 server/UI。
+依赖方向：`agent` 是最内层的虚拟接口，`backends` 实现它，`server` 只依赖 `agent`，`cmd` 负责把具体 Registry/驱动注入。平台适配器只实现 `Surface` 的原子动作（Open/Begin/Draft/Write/Submit/Observe/Close），交接、轮询、稳定、实时输出、额度、截断都在 `RunTurn` 里；接新平台不需要改 server/UI。
+
+## 虚拟 Agent 边界
+
+`pkg/agent` 定义 `Supervisor`、`Executor`、`Info`、`Request`、`Reply` 和 sentinel errors。`pkg/server` 的生产代码只 import 这个包：
+
+- Server 通过 `Supervisor.List/Has/AutoOrder/Executor` 使用虚拟 Agent，不 import CDP/GUI、Profile 或具体应用名。
+- auto 优先级放在 `pkg/backends.Registry.AutoOrder`，Server 只消费顺序，不硬编码 workbuddy/qoder 等名字。
+- `pkg/backends` 的 `Info` 只向 API 暴露 name/available/launchable/reason；进程名、窗口标题、驱动 kind、CDP 选择器等都属于适配层内部。
+- `pkg/server/architecture_test.go` 会解析 Server 生产文件，禁止 import `pkg/backends`（含子包），防止以后绕过虚拟接口。
+- UI 只通过 loopback HTTP API 操作；不会直接调用任何 Agent 的窗口、CDP 或 API。
 
 ## 一次对话的生命周期
 

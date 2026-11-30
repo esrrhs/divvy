@@ -144,7 +144,7 @@ func run(args []string) error {
 
 	opts := []server.Option{
 		server.WithWorkdir(wd),
-		server.WithBackends(reg, *backend, splitList(*fallback)),
+		server.WithAgents(reg, *backend, splitList(*fallback)),
 		server.WithLogger(logger),
 	}
 	srv, err := server.New(*datadir, opts...)

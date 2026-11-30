@@ -10,21 +10,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/esrrhs/divvy/pkg/agent"
 )
 
 // Factory builds a driver for a profile.
 type Factory func(Profile) (Driver, error)
 
-// Info is the API/UI description of one registered backend.
-type Info struct {
-	Name         string   `json:"name"`
-	Kind         string   `json:"kind"`
-	Available    bool     `json:"available"`
-	Launchable   bool     `json:"launchable"`
-	Reason       string   `json:"reason,omitempty"`
-	ProcessNames []string `json:"process_names,omitempty"`
-	WindowTitle  string   `json:"window_title,omitempty"`
-}
+// AutoOrder is the adapter-level selection priority. It belongs here, not in
+// the upper layer, so server/UI never hardcode concrete app names.
+var autoPriority = []string{"workbuddy", "trae", "dumate", "minimax", "qoder"}
+
+var _ agent.Supervisor = (*Registry)(nil)
 
 // Registry holds profiles and lazily built drivers.
 type Registry struct {
@@ -117,10 +114,38 @@ func (r *Registry) Names() []string {
 	return out
 }
 
+// AutoOrder returns the adapter-defined priority followed by any extra
+// registered agents in name order.
+func (r *Registry) AutoOrder() []string {
+	if r == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(autoPriority)+4)
+	for _, name := range autoPriority {
+		if r.Has(name) && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	for _, name := range r.Names() {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Executor exposes a virtual agent without revealing the concrete profile.
+func (r *Registry) Executor(name string) (agent.Executor, error) {
+	return r.Driver(name)
+}
+
 // List returns every backend with availability. The availability probe is
 // intentionally shallow: it reports platform/driver readiness, not whether
 // the app currently has a window.
-func (r *Registry) List(ctx context.Context) []Info {
+func (r *Registry) List(ctx context.Context) []agent.Info {
 	if r == nil {
 		return nil
 	}
@@ -131,16 +156,13 @@ func (r *Registry) List(ctx context.Context) []Info {
 	}
 	sort.Strings(names)
 	r.mu.Unlock()
-	out := make([]Info, 0, len(names))
+	out := make([]agent.Info, 0, len(names))
 	for _, name := range names {
 		p, _ := r.Profile(name)
-		info := Info{
-			Name:         name,
-			Kind:         p.Kind,
-			ProcessNames: p.ProcessNames,
-			WindowTitle:  p.WindowTitle,
-			Available:    true,
-			Launchable:   firstLaunchPath(p) != "",
+		info := agent.Info{
+			Name:       name,
+			Available:  true,
+			Launchable: firstLaunchPath(p) != "",
 		}
 		if d, err := r.Driver(name); err != nil {
 			info.Available = false
@@ -210,13 +232,14 @@ func DefaultProfiles() []Profile {
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9223"},
 			CDP: CDPProfile{
-				Port:        9223,
-				Composer:    `[contenteditable="true"]`,
-				SendButton:  `button[aria-label="发送"]`,
-				Assistant:   `.cr-markdown`,
-				ReplyRoot:   `[data-assistant-content="true"]`,
-				ReplyWidget: `iframe.cr-widget-iframe`,
-				EditorInput: true,
+				RestartIfRunning: true,
+				Port:             9223,
+				Composer:         `[contenteditable="true"]`,
+				SendButton:       `button[aria-label="发送"]`,
+				Assistant:        `.cr-markdown`,
+				ReplyRoot:        `[data-assistant-content="true"]`,
+				ReplyWidget:      `iframe.cr-widget-iframe`,
+				EditorInput:      true,
 				Setup: &SetupProfile{
 					NewTaskButton:    `button[aria-label="新建任务"]`,
 					WorkspaceButton:  `button.cr-workspace-picker`,
@@ -238,14 +261,15 @@ func DefaultProfiles() []Profile {
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9224"},
 			CDP: CDPProfile{
-				Port:          9224,
-				TargetURL:     `solo-lite\.html`,
-				Composer:      `[class*="chat-input-v2-input-box-editable"]`,
-				SendButton:    "",
-				SubmitKey:     "Enter",
-				Assistant:     `[class*="core-finish-card__summary"]`,
-				NewChatButton: `button[aria-label="新建任务"]`,
-				ReplaceDraft:  true,
+				RestartIfRunning: true,
+				Port:             9224,
+				TargetURL:        `solo-lite\.html`,
+				Composer:         `[class*="chat-input-v2-input-box-editable"]`,
+				SendButton:       "",
+				SubmitKey:        "Enter",
+				Assistant:        `[class*="core-finish-card__summary"]`,
+				NewChatButton:    `button[aria-label="新建任务"]`,
+				ReplaceDraft:     true,
 				Setup: &SetupProfile{
 					NewTaskButton:       `button[aria-label="新建任务"]`,
 					WorkspaceButton:     `button[aria-label="选择工作目录"]`,
@@ -270,11 +294,12 @@ func DefaultProfiles() []Profile {
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9225"},
 			CDP: CDPProfile{
-				Port:         9225,
-				Composer:     `[contenteditable="true"]`,
-				SendButton:   `button[title="发送"]`,
-				Assistant:    `[class*="messageWrapper-"] [class*="markdownBody-"]`,
-				ReplaceDraft: true,
+				RestartIfRunning: true,
+				Port:             9225,
+				Composer:         `[contenteditable="true"]`,
+				SendButton:       `button[title="发送"]`,
+				Assistant:        `[class*="messageWrapper-"] [class*="markdownBody-"]`,
+				ReplaceDraft:     true,
 				Setup: &SetupProfile{
 					NewTaskText:          `^新任务$`,
 					WorkspaceButton:      `button[class*="trigger-hfjjZ4"]`,
@@ -298,12 +323,13 @@ func DefaultProfiles() []Profile {
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9226"},
 			CDP: CDPProfile{
-				Port:         9226,
-				Composer:     `[contenteditable="true"]`,
-				SendButton:   "",
-				Assistant:    `[class*="mavis-answer-flow"]`,
-				ReplaceDraft: true,
-				SubmitKey:    "Enter",
+				RestartIfRunning: true,
+				Port:             9226,
+				Composer:         `[contenteditable="true"]`,
+				SendButton:       "",
+				Assistant:        `[class*="mavis-answer-flow"]`,
+				ReplaceDraft:     true,
+				SubmitKey:        "Enter",
 				Setup: &SetupProfile{
 					NewTaskText:          `^新建任务`,
 					WorkspaceButton:      `button[class*="max-w-[220px]"]`,

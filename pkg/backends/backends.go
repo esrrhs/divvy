@@ -6,94 +6,31 @@
 package backends
 
 import (
-	"context"
-	"errors"
-	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/esrrhs/divvy/pkg/agent"
 )
 
-// Sentinel errors the upper layer reacts to.
+// The upper layer consumes these through pkg/agent; the aliases keep the
+// adapter/driver code and existing tests on the same concrete types.
 var (
-	// ErrQuotaExceeded means the app reported an exhausted plan/quota. The
-	// server uses it to fall back to the next configured backend and replay
-	// the same turn there.
-	ErrQuotaExceeded = errors.New("backend quota exhausted")
-	// ErrUnavailable means the app could not be reached (platform unsupported,
-	// process not running and not launchable, window not found, …).
-	ErrUnavailable = errors.New("backend unavailable")
-	// ErrTimeout means a turn did not settle within its budget.
-	ErrTimeout = errors.New("backend turn timed out")
-	// ErrBusy means the app is still generating a previous turn; divvy
-	// refuses to inject a new prompt into it.
-	ErrBusy = errors.New("backend is still generating")
+	ErrQuotaExceeded = agent.ErrQuotaExceeded
+	ErrUnavailable   = agent.ErrUnavailable
+	ErrTimeout       = agent.ErrTimeout
+	ErrBusy          = agent.ErrBusy
 )
 
-// Request is one turn delivered to an app's chat surface.
-type Request struct {
-	// Prompt is what the user asked, already enriched with attachment paths.
-	Prompt string
-	// Handoff is a compact brief of the upper conversation (earlier turns,
-	// decisions, work log). Drivers prepend it when the app has no live
-	// thread — a fresh window, a restart, or a forced switch.
-	Handoff string
-	// ForceHandoff tells the driver to prepend Handoff even when it believes
-	// the app still holds the thread. The server sets it right after a switch
-	// so the new app starts from the same state as the old one.
-	ForceHandoff bool
-	// Timeout bounds the whole turn; zero falls back to the profile.
-	Timeout time.Duration
-	// ConversationID identifies the upper conversation. Drivers use it to
-	// decide when a new app task/workspace session is needed.
-	ConversationID string
-	// WorkDir is the project directory the app task must work in.
-	WorkDir string
-	// Log carries the conversation/backend-scoped logger. Drivers log setup,
-	// input, send and observe steps here for post-mortem debugging.
-	Log *slog.Logger
-}
+type Request = agent.Request
+type Update = agent.Update
+type Reply = agent.Reply
+type Driver = agent.Executor
+type Info = agent.Info
 
-// Update is a progress notification emitted while a turn runs.
-type Update struct {
-	// Kind is "stage" (what the driver is doing) or "delta" (the latest full
-	// assistant text observed in the app).
-	Kind string
-	Text string
-}
-
-// Update kinds.
 const (
-	UpdateStage = "stage"
-	UpdateDelta = "delta"
+	UpdateStage = agent.UpdateStage
+	UpdateDelta = agent.UpdateDelta
 )
-
-// Reply is the outcome of one turn.
-type Reply struct {
-	// Text is the new assistant text observed in the app, with the prompt
-	// echo removed.
-	Text string
-	// HTML is an optional rich rendering of the same reply. It may contain
-	// data-URL images captured from app widgets; the UI sanitizes it before
-	// display. Text remains the handoff/memory representation.
-	HTML string
-	// Backend echoes the driver name.
-	Backend string
-	// FreshThread reports that the turn was delivered together with the
-	// handoff brief because the app had no live thread.
-	FreshThread bool
-}
-
-// Driver operates one app. Implementations must be safe for concurrent
-// status queries but may serialize turns internally.
-type Driver interface {
-	// Name is the profile name ("qoder", "workbuddy", …).
-	Name() string
-	// Available reports whether this driver can run on this machine right
-	// now. It may be cheap; errors wrap ErrUnavailable.
-	Available(ctx context.Context) error
-	// Turn sends one prompt and waits until the app has settled.
-	Turn(ctx context.Context, req Request, onUpdate func(Update)) (Reply, error)
-}
 
 // Profile is the persisted description of one backend app. It is data, not
 // code, so users can add or tune apps without rebuilding divvy.
@@ -161,6 +98,10 @@ type CDPProfile struct {
 	// NewChatButton is a CSS selector clicked when the composer is not visible
 	// after Open (apps that show a task list first).
 	NewChatButton string `json:"new_chat_button,omitempty"`
+	// RestartIfRunning restarts a running app with the configured debug
+	// arguments when its devtools port is missing (Electron single-instance
+	// would otherwise ignore --remote-debugging-port).
+	RestartIfRunning bool `json:"restart_if_running,omitempty"`
 	// Setup configures the app task before the first prompt: new task,
 	// workspace folder, and full-access permission.
 	Setup *SetupProfile `json:"setup,omitempty"`

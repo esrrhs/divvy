@@ -15,6 +15,7 @@
 
 - **目录优先**：先建/选项目目录，再在目录下开展工作；侧栏按目录分组，每个目录可独立新建对话。底层 Agent 启动新任务时会自动打开同一工作区，并把权限设为完全访问（不同应用叫“完全访问/始终授权”）。
 - **纯代理**：没有内置模型、没有任务树、没有工具循环。真正改代码的是外部 Agent 应用。
+- **统一虚拟接口**：上层会话/UI 只依赖 `pkg/agent` 的 Supervisor/Executor，具体 WorkBuddy/Qoder/CDP/GUI 适配器在 `pkg/backends` 内；架构测试禁止 Server 直接 import 适配层。
 - **直接操作应用**：Windows UI Automation 找窗口/输入框/发送按钮；不调用应用 API，不需要它的 token。
 - **上层会话是事实源**：消息、工作日志、切换记录都在 divvy；切换执行者只换“谁来干”。
 - **auto 执行者**：新建/切换时可选 `auto`，divvy 按 workbuddy → trae → dumate → minimax → qoder 挑一个可用 Agent；不可用或额度用尽自动换下一个。模型不固定，由当前 Agent 的 Auto/默认设置决定。
@@ -79,7 +80,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 细节、profile 字段、排障见 [docs/backends.md](docs/backends.md)；内部结构见 [docs/architecture.md](docs/architecture.md)。平台适配层是 `pkg/backends/surface.go`：新平台只需实现 `Surface` 的 Open / Begin / Write / Submit / Observe 等动作，交接、轮询、稳定、额度逻辑由 `RunTurn` 共享。
 
-> **WorkBuddy / Trae / DuMate / MiniMax Code 走 CDP**：它们的 Chromium 不暴露（或不可靠暴露）UI Automation 文本，divvy 用各自的 `--remote-debugging-port` 拉起，再通过 DOM 读写聊天区（仍是操作界面，不是调它们的 API）。如果应用已经在运行但不是 divvy 拉起的，调试端口不会开：先退出它，让 divvy 自动拉起；或手动带该参数启动。Qoder 走 UI Automation。
+> **WorkBuddy / Trae / DuMate / MiniMax Code 走 CDP**：它们的 Chromium 不暴露（或不可靠暴露）UI Automation 文本，divvy 用各自的 `--remote-debugging-port` 拉起，再通过 DOM 读写聊天区（仍是操作界面，不是调它们的 API）。如果应用已经在运行但不是 divvy 拉起的（调试端口没开），divvy 会自动结束它并带调试参数重启；设 `restart_if_running: false` 可关闭该行为。Qoder 走 UI Automation。
 
 ## 执行者配置
 

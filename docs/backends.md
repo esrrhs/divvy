@@ -57,7 +57,8 @@ CDP 模式仍然是“操作界面”：divvy 在页面里聚焦输入框、`Inp
 WorkBuddy 的要求：
 
 - divvy 启动它时会自动带 `--remote-debugging-port=9223`；
-- 如果 WorkBuddy 已经在运行但不是 divvy 拉起的，调试端口不会开，divvy 会报“调试端口没有出现”。先退出 WorkBuddy，再发消息让 divvy 拉起；
+- 如果它已经在运行但不是 divvy 拉起的（没有调试端口），divvy 会**自动结束该进程并带调试参数重启**（内置 profile 默认 `restart_if_running: true`）。应用里未完成的任务会保留在它自己的历史里；
+- 不想让 divvy 重启正在运行的应用时，把 profile 的 `cdp.restart_if_running` 设为 `false`，此时需要自己先退出应用；
 - 调试端口只监听 `127.0.0.1`，但本机进程能连上它；这是 CDP 驱动的前提。
 
 ## 适配一个新平台（Surface 接口）
@@ -209,6 +210,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | `window_title` | Go 正则，匹配窗口标题（与进程名是“或”关系） |
 | `launch` | 找不到窗口时依次尝试的可执行文件；支持 `%VAR%` / `$VAR` |
 | `launch_args` | 启动 `launch` 时附加的参数（CDP 模式必须带调试端口） |
+| `cdp.restart_if_running` | 应用已在运行但没有调试端口时，是否自动结束并用调试参数重启；内置 CDP profile 为 `true` |
 | `always_handoff` | 每轮都带会话摘要（应用经常丢线程时用） |
 | `reply_root` | 整个助手消息的 CSS 选择器；设置后合并其中所有 `assistant` 文本块，避免只取最后一段 |
 | `reply_widget` | 消息里的 iframe/widget 选择器；完成时滚动到可见位置截图并内联为图片，失败则保留文本 |
@@ -248,7 +250,9 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 回复把用户消息也带回来 | 默认会剥掉完全一致的回显；应用截断/改写回显时可在 issue 里给出控件树样例 |
 | 额度切换没触发 | 应用可能只弹了原生对话框；把对话框标题/按钮文字加进 `quota.patterns` |
 | 每轮都被判定额度用尽 | 应用里有常驻的“升级套餐”按钮；把它从 `quota.patterns` 去掉，改成只匹配弹窗文案 |
-| WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：退出 WorkBuddy，让 divvy 带 `--remote-debugging-port=9223` 重新拉起 |
+| WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：内置 profile 会自动重启；若关掉了 `restart_if_running`，手动退出 WorkBuddy 后再发消息 |
+| 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` 看具体哪一步 |
+| Qoder 报“could not bring the window to the foreground” | divvy 现在先 `ShowWindow` + `SwitchToThisWindow` 再 `SetForegroundWindow`；仍失败时先点一下 Qoder 窗口再重试 |
 | CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |
 | 打开的是任务列表/空白页 | 应用先显示列表；配置 `cdp.new_chat_button`（内置 Trae 已配） |
 | 输入框里有示例文案 | 设 `cdp.replace_draft: true`（内置 DuMate/MiniMax 已配） |

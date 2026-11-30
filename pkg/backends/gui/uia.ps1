@@ -42,6 +42,7 @@ public static class DivvyNative {
     }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SwitchToThisWindow(IntPtr hWnd, bool altTab);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -252,6 +253,9 @@ function Ensure-Foreground {
         [void][DivvyNative]::AttachThreadInput($myThread, $fgThread, $true)
       }
       [void][DivvyNative]::ShowWindow([IntPtr]$Hwnd, 9)
+      # SwitchToThisWindow bypasses the Windows foreground lock that makes a
+      # plain SetForegroundWindow fail for a background process.
+      [void][DivvyNative]::SwitchToThisWindow([IntPtr]$Hwnd, $true)
       [void][DivvyNative]::SetForegroundWindow([IntPtr]$Hwnd)
       if ($fgThread -ne 0 -and $fgThread -ne $myThread) {
         [void][DivvyNative]::AttachThreadInput($myThread, $fgThread, $false)

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -76,6 +77,7 @@ type Driver struct {
 	threadKey     string
 	sessionConv   string
 	sessionTarget string
+	log           *slog.Logger
 
 	// connect is a test seam; New installs the real CDP connector.
 	connect func(ctx context.Context) (page, string, error)
@@ -126,6 +128,7 @@ func (d *Driver) Available(context.Context) error { return nil }
 func (d *Driver) Turn(ctx context.Context, req backends.Request, onUpdate func(backends.Update)) (backends.Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.log = req.Log
 	return backends.RunTurn(ctx, d.profile, d.quota, &cdpSurface{driver: d, log: req.Log}, req, onUpdate)
 }
 
@@ -164,6 +167,20 @@ func (d *Driver) connectReal(ctx context.Context) (page, string, error) {
 			return nil, "", fmt.Errorf("%w: %v", backends.ErrUnavailable, perr)
 		}
 		return d.dial(ctx, target)
+	}
+	running, runningErr := appRunning(d.profile.ProcessNames)
+	if runningErr == nil && running {
+		if !d.profile.CDP.RestartIfRunning {
+			return nil, "", fmt.Errorf("%w：%s 已在运行，但没有开启调试端口 %d；请退出它让 divvy 重新启动，或在 profile 设置 restart_if_running",
+				backends.ErrUnavailable, d.profile.Name, d.profile.CDP.Port)
+		}
+		if d.log != nil {
+			d.log.Info("cdp restarting running app", "profile", d.profile.Name, "port", d.profile.CDP.Port)
+		}
+		if err := stopAppProcesses(d.profile.ProcessNames); err != nil {
+			return nil, "", fmt.Errorf("%w：关闭正在运行的 %s 失败：%v", backends.ErrUnavailable, d.profile.Name, err)
+		}
+		time.Sleep(1200 * time.Millisecond)
 	}
 	launched, lerr := d.launch()
 	if lerr != nil {

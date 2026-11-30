@@ -13,50 +13,29 @@ import (
 	"sync"
 	"time"
 
-	"github.com/esrrhs/divvy/pkg/backends"
+	"github.com/esrrhs/divvy/pkg/agent"
 )
 
 var errConversationRunning = errors.New("底层 Agent 正在执行本轮")
 
-// autoBackendName is the pseudo-backend the UI can select to let divvy pick an
-// available app and keep failing over automatically. Models are not pinned in
-// this mode: each app keeps using its own Auto/default model setting.
+// autoBackendName is the pseudo-agent the UI can select to let divvy pick an
+// available app and keep failing over automatically. Concrete priority lives
+// behind the agent.Supervisor adapter.
 const autoBackendName = "auto"
-
-// autoPriority is the order auto tries. Qoder is last on purpose: it is often
-// the user's own live editor, so divvy should not grab it before the dedicated
-// agent apps.
-var autoPriority = []string{"workbuddy", "trae", "dumate", "minimax", "qoder"}
 
 func isAutoBackend(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), autoBackendName)
 }
 
-// autoCandidates returns known agents in auto priority order, followed by any
-// extra backends from backends.json in name order.
 func (s *Server) autoCandidates() []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(autoPriority)+4)
-	for _, name := range autoPriority {
-		if s.backends.Has(name) && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
-	}
-	for _, name := range s.backends.Names() {
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
-	}
-	return out
+	return s.agents.AutoOrder()
 }
 
 func (s *Server) autoBackendReady(ctx context.Context, name string) bool {
-	if !s.backends.Has(name) {
+	if !s.agents.Has(name) {
 		return false
 	}
-	d, err := s.backends.Driver(name)
+	d, err := s.agents.Executor(name)
 	if err != nil {
 		return false
 	}
@@ -104,13 +83,13 @@ type backendRun struct {
 	live  string
 }
 
-func (r *backendRun) apply(u backends.Update) {
+func (r *backendRun) apply(u agent.Update) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch u.Kind {
-	case backends.UpdateStage:
+	case agent.UpdateStage:
 		r.stage = strings.TrimSpace(u.Text)
-	case backends.UpdateDelta:
+	case agent.UpdateDelta:
 		text := u.Text
 		const maxLive = 200_000
 		if len(text) > maxLive {
@@ -172,7 +151,7 @@ func (s *Server) normalizeFallbacks(names []string, current string) []string {
 	out := make([]string, 0, len(names))
 	for _, raw := range names {
 		name := strings.ToLower(strings.TrimSpace(raw))
-		if seen[name] || !s.backends.Has(name) {
+		if seen[name] || !s.agents.Has(name) {
 			continue
 		}
 		seen[name] = true
@@ -204,7 +183,7 @@ func (s *Server) resolveBackendSelection(ctx context.Context, raw string, fallba
 		}
 		return chosen, s.normalizeFallbacks(names, chosen), nil
 	}
-	if !s.backends.Has(name) {
+	if !s.agents.Has(name) {
 		return "", nil, fmt.Errorf("未知的底层 Agent %q；可在 backends.json 里添加配置", name)
 	}
 	if fallback == nil {
@@ -215,7 +194,7 @@ func (s *Server) resolveBackendSelection(ctx context.Context, raw string, fallba
 
 func (s *Server) handleListBackends(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"backends": s.backends.List(r.Context()),
+		"backends": s.agents.List(r.Context()),
 		"default":  s.defaultBackend,
 		"workdir":  s.workdir,
 		"platform": runtime.GOOS,
@@ -254,11 +233,11 @@ func (s *Server) handleSetConversationBackend(w http.ResponseWriter, r *http.Req
 			return
 		}
 	} else {
-		if !s.backends.Has(target) {
+		if !s.agents.Has(target) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("未知的底层 Agent %q", target)})
 			return
 		}
-		if d, derr := s.backends.Driver(target); derr != nil {
+		if d, derr := s.agents.Executor(target); derr != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": derr.Error()})
 			return
 		} else if aerr := d.Available(r.Context()); aerr != nil {
@@ -355,10 +334,10 @@ func (s *Server) startDelegateTurn(c *Conversation, userText, intro string) erro
 	if name == "" {
 		return fmt.Errorf("没有选择底层 Agent")
 	}
-	if _, ok := s.backends.Profile(name); !ok {
+	if !s.agents.Has(name) {
 		return fmt.Errorf("未知的底层 Agent：%s", name)
 	}
-	drv, err := s.backends.Driver(name)
+	drv, err := s.agents.Executor(name)
 	if err != nil {
 		return err
 	}
@@ -373,7 +352,7 @@ func (s *Server) startDelegateTurn(c *Conversation, userText, intro string) erro
 	handoff := ""
 	if force || memory != "" || worklog != "" {
 		transcript, _ := s.writeHandoffTranscript(c)
-		handoff = backends.BuildHandoff("", name, c.WorkDir, memory, worklog, transcript)
+		handoff = agent.BuildHandoff("", name, c.WorkDir, memory, worklog, transcript)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -439,7 +418,7 @@ func (s *Server) releaseWorkdir(convID, key string) {
 // runDelegateLoop executes the turn, and on an exhausted quota walks the
 // configured fallback chain: switch backend, rebuild the handoff, replay the
 // same request.
-func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backendRun, drv backends.Driver, name, prompt, handoff string, force bool, lockKey, workdir string) {
+func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backendRun, drv agent.Executor, name, prompt, handoff string, force bool, lockKey, workdir string) {
 	defer func() {
 		s.removeBackendRun(convID, run)
 		s.releaseWorkdir(convID, lockKey)
@@ -451,7 +430,7 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 	tried := map[string]bool{currentName: true}
 
 	for {
-		reply, err := currentDriver.Turn(ctx, backends.Request{
+		reply, err := currentDriver.Turn(ctx, agent.Request{
 			Prompt:         prompt,
 			Handoff:        currentHandoff,
 			ForceHandoff:   currentForce,
@@ -470,30 +449,30 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 			s.finishDelegateTurn(convID, currentName, reply, context.Canceled)
 			return
 		}
-		if errors.Is(err, backends.ErrQuotaExceeded) {
+		if errors.Is(err, agent.ErrQuotaExceeded) {
 			if next := s.pickFallbackBackend(convID, tried); next != "" {
-				if nextDriver, derr := s.backends.Driver(next); derr == nil {
+				if nextDriver, derr := s.agents.Executor(next); derr == nil {
 					tried[next] = true
 					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
 					s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next)
 					notice := fmt.Sprintf("底层 Agent %s 报告额度/套餐已用尽，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 					s.recordBackendSwitch(convID, currentName, next, "额度用尽，自动切换", notice)
-					currentHandoff = backends.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
+					currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
 					currentForce = true
 					currentName, currentDriver = next, nextDriver
 					continue
 				}
 			}
 		}
-		if errors.Is(err, backends.ErrUnavailable) && s.conversationAuto(convID) {
+		if errors.Is(err, agent.ErrUnavailable) && s.conversationAuto(convID) {
 			if next := s.pickFallbackBackend(convID, tried); next != "" {
-				if nextDriver, derr := s.backends.Driver(next); derr == nil {
+				if nextDriver, derr := s.agents.Executor(next); derr == nil {
 					tried[next] = true
 					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
 					s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next)
 					notice := fmt.Sprintf("底层 Agent %s 当前不可用，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 					s.recordBackendSwitch(convID, currentName, next, "执行者不可用，自动切换", notice)
-					currentHandoff = backends.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
+					currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
 					currentForce = true
 					currentName, currentDriver = next, nextDriver
 					continue
@@ -512,10 +491,10 @@ func (s *Server) pickFallbackBackend(convID string, tried map[string]bool) strin
 	}
 	for _, name := range c.BackendFallback {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if tried[name] || backendName(c) == name || !s.backends.Has(name) {
+		if tried[name] || backendName(c) == name || !s.agents.Has(name) {
 			continue
 		}
-		d, derr := s.backends.Driver(name)
+		d, derr := s.agents.Executor(name)
 		if derr != nil {
 			continue
 		}
@@ -561,7 +540,7 @@ func (s *Server) recordBackendSwitch(convID, from, to, reason, notice string) {
 }
 
 // finishDelegateTurn writes the reply/outcome into the upper transcript.
-func (s *Server) finishDelegateTurn(convID, name string, reply backends.Reply, turnErr error) {
+func (s *Server) finishDelegateTurn(convID, name string, reply agent.Reply, turnErr error) {
 	if turnErr != nil {
 		s.logger.Error("delegate finish", "conv", convID, "backend", name, "error", turnErr)
 	} else {
@@ -593,7 +572,7 @@ func (s *Server) finishDelegateTurn(convID, name string, reply backends.Reply, t
 	}
 	if result != "" {
 		b.WriteString(" ")
-		b.WriteString(backends.Summarize(result, 600))
+		b.WriteString(agent.Summarize(result, 600))
 	}
 	c.appendMessage("system", kindRunFinished, b.String(), outcome)
 	c.appendWorkLog(compactDelegateTurn(lastUserText(c), name, outcome, reply.Text))
@@ -666,7 +645,7 @@ func parseGoalVerdict(text string) (string, string) {
 		reason = strings.TrimSpace(m[1])
 	}
 	if reason == "" {
-		reason = backends.Summarize(text, 300)
+		reason = agent.Summarize(text, 300)
 	}
 	if reason == "" {
 		reason = "验收未给出原因"
@@ -674,7 +653,7 @@ func parseGoalVerdict(text string) (string, string) {
 	return verdict, reason
 }
 
-func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun, drv backends.Driver, name, workdir string) {
+func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun, drv agent.Executor, name, workdir string) {
 	for {
 		g, wd, ok := s.goalStatus(convID)
 		if !ok || !g.Active {
@@ -688,14 +667,14 @@ func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun
 			return
 		}
 
-		run.apply(backends.Update{Kind: backends.UpdateStage, Text: fmt.Sprintf("Goal 验收第 %d/%d 轮…", g.Round, g.MaxRounds)})
+		run.apply(agent.Update{Kind: agent.UpdateStage, Text: fmt.Sprintf("Goal 验收第 %d/%d 轮…", g.Round, g.MaxRounds)})
 		judgePrompt := goalJudgePrompt(g, workdir)
-		judgeReply, err := drv.Turn(ctx, backends.Request{
+		judgeReply, err := drv.Turn(ctx, agent.Request{
 			Prompt:         judgePrompt,
 			ConversationID: convID,
 			WorkDir:        workdir,
-		}, func(u backends.Update) {
-			if u.Kind == backends.UpdateStage {
+		}, func(u agent.Update) {
+			if u.Kind == agent.UpdateStage {
 				run.apply(u)
 			}
 		})
@@ -735,8 +714,8 @@ func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun
 
 		g.Round = nextRound
 		g.LastReason = reason
-		run.apply(backends.Update{Kind: backends.UpdateStage, Text: fmt.Sprintf("Goal 第 %d/%d 轮继续…", nextRound, g.MaxRounds)})
-		reply, err := drv.Turn(ctx, backends.Request{
+		run.apply(agent.Update{Kind: agent.UpdateStage, Text: fmt.Sprintf("Goal 第 %d/%d 轮继续…", nextRound, g.MaxRounds)})
+		reply, err := drv.Turn(ctx, agent.Request{
 			Prompt:         goalContinuePrompt(g, reason),
 			ConversationID: convID,
 			WorkDir:        workdir,
@@ -753,7 +732,7 @@ func (s *Server) runGoalLoop(ctx context.Context, convID string, run *backendRun
 	}
 }
 
-func (s *Server) recordGoalWorker(convID, name string, reply backends.Reply, round int) {
+func (s *Server) recordGoalWorker(convID, name string, reply agent.Reply, round int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := loadConversation(s.dataDir, convID)

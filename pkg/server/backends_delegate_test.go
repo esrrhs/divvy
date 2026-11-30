@@ -88,7 +88,7 @@ func scriptedRegistry(drivers map[string]*backends.Scripted) *backends.Registry 
 func backendServer(t *testing.T, drivers map[string]*backends.Scripted, defaultBackend string) (*Server, *httptest.Server) {
 	t.Helper()
 	reg := scriptedRegistry(drivers)
-	return newTestServer(t, WithToken("test-token"), WithBackends(reg, defaultBackend, nil))
+	return newTestServer(t, WithToken("test-token"), WithAgents(reg, defaultBackend, nil))
 }
 
 func createConv(t *testing.T, ts *httptest.Server, body map[string]any) map[string]any {
@@ -434,7 +434,7 @@ func TestBrowseListsDirectories(t *testing.T) {
 
 func TestStaticServesPlaceholder(t *testing.T) {
 	alpha := backends.NewScripted("alpha")
-	s, err := New(t.TempDir(), WithToken("test-token"), WithBackends(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
+	s, err := New(t.TempDir(), WithToken("test-token"), WithAgents(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +917,7 @@ func TestDelegateLogsLifecycle(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	alpha := backends.NewScripted("alpha", backends.ScriptedTurn{Reply: "logged"})
 	s, err := New(t.TempDir(), WithToken("test-token"), WithLogger(logger),
-		WithBackends(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
+		WithAgents(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
 	if err != nil {
 		t.Fatal(err)
 	}

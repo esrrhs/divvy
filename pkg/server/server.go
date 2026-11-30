@@ -1,6 +1,6 @@
 // Package server hosts the loopback HTTP API and the embedded UI for the
 // divvy agent proxy. It has no in-house LLM loop: conversations are always
-// executed by an external agent app through pkg/backends.
+// executed by an external agent app through the virtual pkg/agent layer.
 package server
 
 import (
@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/esrrhs/divvy/pkg/backends"
+	"github.com/esrrhs/divvy/pkg/agent"
 )
 
 // Server is the loopback HTTP surface for one divvy process.
@@ -34,7 +34,7 @@ type Server struct {
 	logger *slog.Logger
 	addr   string
 
-	backends         *backends.Registry
+	agents           agent.Supervisor
 	defaultBackend   string
 	defaultFallbacks []string
 
@@ -71,12 +71,12 @@ func WithWorkdir(dir string) Option {
 	return func(s *Server) { s.workdir = dir }
 }
 
-// WithBackends installs the external agent registry plus defaults for new
-// conversations.
-func WithBackends(reg *backends.Registry, defaultBackend string, fallback []string) Option {
+// WithAgents installs the virtual agent supervisor plus defaults for new
+// conversations. The server never sees concrete app profiles or drivers.
+func WithAgents(sup agent.Supervisor, defaultBackend string, fallback []string) Option {
 	return func(s *Server) {
-		if reg != nil {
-			s.backends = reg
+		if sup != nil {
+			s.agents = sup
 		}
 		s.defaultBackend = strings.ToLower(strings.TrimSpace(defaultBackend))
 		s.defaultFallbacks = append([]string(nil), fallback...)
@@ -98,7 +98,7 @@ func New(dataDir string, opts ...Option) (*Server, error) {
 		token:        token,
 		static:       defaultStaticFS(),
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		backends:     backends.NewRegistry(nil, nil),
+		agents:       agent.EmptySupervisor{},
 		runs:         map[string]*backendRun{},
 		workdirLocks: map[string]string{},
 		settings:     defaultSettings(),
