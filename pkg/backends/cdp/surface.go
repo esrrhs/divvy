@@ -36,6 +36,9 @@ func (s *cdpSurface) logger() *slog.Logger {
 }
 
 func (s *cdpSurface) Open(ctx context.Context) error {
+	if err := backends.RestoreWindowsByProcess(s.driver.profile.ProcessNames); err != nil {
+		return err
+	}
 	pg, targetID, err := s.driver.connect(ctx)
 	if err != nil {
 		return err
@@ -341,15 +344,14 @@ func (s *cdpSurface) Begin(ctx context.Context) (bool, backends.Observation, err
 		}
 		s.baselineAssistant = snap
 	}
-	chrome, err := s.pg.Chrome(ctx)
+	buttons, chromeText, err := s.chrome(ctx)
 	if err != nil {
 		return false, backends.Observation{}, err
 	}
-	buttons := strings.Join(chrome.Buttons, "\n")
 	fresh := s.freshTask || s.driver.threadKey == "" || s.driver.threadKey != s.targetID
 	return fresh, backends.Observation{
 		Busy:   s.driver.busy.Match(buttons),
-		Chrome: buttons,
+		Chrome: chromeText,
 	}, nil
 }
 
@@ -492,16 +494,25 @@ func (s *cdpSurface) Observe(ctx context.Context) (backends.Observation, error) 
 			reply = snap.Last
 		}
 	}
-	chrome, err := s.pg.Chrome(ctx)
+	buttons, chromeText, err := s.chrome(ctx)
 	if err != nil {
 		return backends.Observation{}, err
 	}
-	buttons := strings.Join(chrome.Buttons, "\n")
 	return backends.Observation{
 		Reply:  strings.TrimSpace(reply),
 		Busy:   s.driver.busy.Match(buttons),
-		Chrome: buttons,
+		Chrome: chromeText,
 	}, nil
+}
+
+func (s *cdpSurface) chrome(ctx context.Context) (buttons, chrome string, err error) {
+	snap, err := s.pg.Chrome(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	buttons = strings.Join(snap.Buttons, "\n")
+	native := backends.ScanNativeDialogs(s.driver.profile.ProcessNames)
+	return buttons, backends.JoinChrome(buttons, native), nil
 }
 
 // RichHTML implements backends.RichRenderer for profiles that declare a

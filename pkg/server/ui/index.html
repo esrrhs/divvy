@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>divvy</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <header class="sidebar-head">
+        <div class="brand">
+          <strong>divvy</strong>
+          <span class="tag">代理层</span>
+        </div>
+        <button type="button" id="btn-new" class="btn primary">新对话</button>
+      </header>
+      <div id="conv-list" class="conv-list"></div>
+      <footer class="sidebar-foot">
+        <button type="button" id="btn-settings" class="btn ghost">设置 · /goal 轮数</button>
+      </footer>
+    </aside>
+    <main class="main">
+      <header class="main-head" id="main-head">
+        <div class="head-left">
+          <h1 id="chat-title">选择或创建一个对话</h1>
+          <p id="chat-meta" class="muted"></p>
+        </div>
+        <div class="head-right" id="head-actions" hidden>
+          <label class="field inline">
+            执行者
+            <select id="backend-select"></select>
+          </label>
+          <button type="button" id="btn-abort" class="btn danger" hidden>中止本轮</button>
+        </div>
+      </header>
+      <div id="banners"></div>
+      <section id="transcript" class="transcript">
+        <div class="empty" id="empty-state">
+          <h2>先选一个项目目录，再开始对话</h2>
+          <p>divvy 持有上层会话，并把请求交给 Qoder、WorkBuddy、Trae、DuMate、MiniMax Code 等应用窗口执行。没有内置模型或工具循环。</p>
+          <button type="button" id="btn-new-empty" class="btn primary">新对话</button>
+        </div>
+      </section>
+      <form id="composer" class="composer" hidden>
+        <textarea id="composer-text" rows="3" placeholder="输入消息，Enter 发送，Shift+Enter 换行。/goal 目标 启动自动验收。"></textarea>
+        <div class="composer-bar">
+          <span id="composer-hint" class="muted"></span>
+          <button type="submit" id="btn-send" class="btn primary">发送</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <div id="modal-new" class="modal" hidden>
+    <div class="modal-card">
+      <h2>新对话</h2>
+      <label class="field">标题（可选）
+        <input id="new-title" type="text" placeholder="默认使用目录名">
+      </label>
+      <label class="field">项目目录
+        <div class="row">
+          <input id="new-path" type="text" placeholder="目录路径" autocomplete="off">
+          <button type="button" id="btn-browse" class="btn">浏览</button>
+        </div>
+      </label>
+      <div id="browser" class="browser" hidden>
+        <div class="row">
+          <button type="button" id="btn-parent" class="btn">上级</button>
+          <span id="browse-path" class="path"></span>
+        </div>
+        <div id="browse-entries" class="browse-entries"></div>
+        <div class="row">
+          <input id="new-folder-name" type="text" placeholder="新建文件夹名">
+          <button type="button" id="btn-mkdir" class="btn">新建</button>
+          <button type="button" id="btn-use-dir" class="btn primary">使用此目录</button>
+        </div>
+      </div>
+      <label class="field">执行者
+        <select id="new-backend"></select>
+      </label>
+      <p id="new-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-new-cancel" class="btn">取消</button>
+        <button type="button" id="btn-new-create" class="btn primary">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-settings" class="modal" hidden>
+    <div class="modal-card">
+      <h2>设置</h2>
+      <label class="field">/goal 最大轮数（1–200）
+        <input id="goal-max" type="number" min="1" max="200" step="1">
+      </label>
+      <p class="muted">验收循环由 divvy 自己驱动，不依赖底层应用的内置 goal 功能。</p>
+      <p id="settings-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-settings-cancel" class="btn">取消</button>
+        <button type="button" id="btn-settings-save" class="btn primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

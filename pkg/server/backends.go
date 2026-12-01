@@ -374,6 +374,13 @@ func (s *Server) startDelegateTurn(c *Conversation, userText, intro string) erro
 		cancel()
 		return fmt.Errorf("工作区正在被另一个对话使用（%s）", owner)
 	}
+	if err := s.acquireBackendLocked(name, c.ID); err != nil {
+		s.mu.Unlock()
+		cancel()
+		return err
+	}
+	var sharePrev string
+	handoff, force, sharePrev, _ = s.prepareSharedBackend(name, c.ID, handoff, force)
 	s.workdirLocks[lockKey] = c.ID
 	s.runs[c.ID] = run
 	if strings.TrimSpace(c.Title) == "" || c.Title == baseName(c.WorkDir) {
@@ -383,12 +390,16 @@ func (s *Server) startDelegateTurn(c *Conversation, userText, intro string) erro
 	if strings.TrimSpace(intro) != "" {
 		c.appendMessage("system", kindNotice, intro, "goal")
 	}
+	if sharePrev != "" {
+		c.appendMessage("system", kindNotice, windowShareNotice(name, sharePrev, c.ID), "window_share")
+	}
 	c.appendMessage("system", kindRunStarted, delegateStartNotice(name, force), "")
 	saveErr := saveConversation(s.dataDir, c)
 	s.mu.Unlock()
 	if saveErr != nil {
 		s.removeBackendRun(c.ID, run)
 		s.releaseWorkdir(c.ID, lockKey)
+		s.releaseBackend(name, c.ID)
 		cancel()
 		return saveErr
 	}
@@ -419,14 +430,15 @@ func (s *Server) releaseWorkdir(convID, key string) {
 // configured fallback chain: switch backend, rebuild the handoff, replay the
 // same request.
 func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backendRun, drv agent.Executor, name, prompt, handoff string, force bool, lockKey, workdir string) {
+	currentName, currentDriver := name, drv
+	currentHandoff, currentForce := handoff, force
 	defer func() {
 		s.removeBackendRun(convID, run)
 		s.releaseWorkdir(convID, lockKey)
+		s.releaseBackend(currentName, convID)
 		close(run.done)
 	}()
 
-	currentName, currentDriver := name, drv
-	currentHandoff, currentForce := handoff, force
 	tried := map[string]bool{currentName: true}
 
 	for {
@@ -450,33 +462,37 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 			return
 		}
 		if errors.Is(err, agent.ErrQuotaExceeded) {
-			if next := s.pickFallbackBackend(convID, tried); next != "" {
-				if nextDriver, derr := s.agents.Executor(next); derr == nil {
-					tried[next] = true
-					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
-					s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next)
-					notice := fmt.Sprintf("底层 Agent %s 报告额度/套餐已用尽，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
-					s.recordBackendSwitch(convID, currentName, next, "额度用尽，自动切换", notice)
-					currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
-					currentForce = true
-					currentName, currentDriver = next, nextDriver
+			if next, nextDriver := s.pickFreeFallback(convID, tried); next != "" {
+				tried[next] = true
+				if terr := s.transferBackend(convID, currentName, next); terr != nil {
+					s.logger.Warn("delegate quota fallback busy", "conv", convID, "from", currentName, "to", next, "error", terr)
 					continue
 				}
+				workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
+				s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next)
+				notice := fmt.Sprintf("底层 Agent %s 报告额度/套餐已用尽，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
+				s.recordBackendSwitch(convID, currentName, next, "额度用尽，自动切换", notice)
+				currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
+				currentHandoff, currentForce, _, _ = s.prepareSharedBackendUnlocked(next, convID, currentHandoff, true)
+				currentName, currentDriver = next, nextDriver
+				continue
 			}
 		}
 		if errors.Is(err, agent.ErrUnavailable) && s.conversationAuto(convID) {
-			if next := s.pickFallbackBackend(convID, tried); next != "" {
-				if nextDriver, derr := s.agents.Executor(next); derr == nil {
-					tried[next] = true
-					workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
-					s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next)
-					notice := fmt.Sprintf("底层 Agent %s 当前不可用，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
-					s.recordBackendSwitch(convID, currentName, next, "执行者不可用，自动切换", notice)
-					currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
-					currentForce = true
-					currentName, currentDriver = next, nextDriver
+			if next, nextDriver := s.pickFreeFallback(convID, tried); next != "" {
+				tried[next] = true
+				if terr := s.transferBackend(convID, currentName, next); terr != nil {
+					s.logger.Warn("delegate unavailable fallback busy", "conv", convID, "from", currentName, "to", next, "error", terr)
 					continue
 				}
+				workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
+				s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next)
+				notice := fmt.Sprintf("底层 Agent %s 当前不可用，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
+				s.recordBackendSwitch(convID, currentName, next, "执行者不可用，自动切换", notice)
+				currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
+				currentHandoff, currentForce, _, _ = s.prepareSharedBackendUnlocked(next, convID, currentHandoff, true)
+				currentName, currentDriver = next, nextDriver
+				continue
 			}
 		}
 		s.finishDelegateTurn(convID, currentName, reply, err)

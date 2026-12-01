@@ -35,3 +35,7 @@ func (a *unsupportedAutomation) Type(context.Context, int64, string, backends.In
 func (a *unsupportedAutomation) Submit(context.Context, int64, backends.InputProfile) (bool, error) {
 	return false, fmt.Errorf("%w: not supported on this platform", backends.ErrUnavailable)
 }
+
+func (a *unsupportedAutomation) Restore(context.Context, int64) error {
+	return fmt.Errorf("%w: not supported on this platform", backends.ErrUnavailable)
+}

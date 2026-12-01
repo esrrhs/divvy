@@ -432,7 +432,7 @@ func TestBrowseListsDirectories(t *testing.T) {
 	}
 }
 
-func TestStaticServesPlaceholder(t *testing.T) {
+func TestStaticServesUI(t *testing.T) {
 	alpha := backends.NewScripted("alpha")
 	s, err := New(t.TempDir(), WithToken("test-token"), WithAgents(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "", nil))
 	if err != nil {
@@ -450,8 +450,33 @@ func TestStaticServesPlaceholder(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	if !strings.Contains(string(body), `当前窗口显示内置占位页`) {
-		t.Fatalf("unexpected placeholder: %.200s", body)
+	page := string(body)
+	if strings.Contains(page, `当前窗口显示内置占位页`) {
+		t.Fatalf("placeholder page is still being served")
+	}
+	for _, needle := range []string{`id="app"`, `新对话`, `id="composer"`, `/app.js`} {
+		if !strings.Contains(page, needle) {
+			t.Fatalf("ui missing %q: %.240s", needle, page)
+		}
+	}
+
+	css, err := http.Get(ts.URL + "/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssBody, _ := io.ReadAll(css.Body)
+	css.Body.Close()
+	if css.StatusCode != http.StatusOK || !strings.Contains(string(cssBody), "--bg") {
+		t.Fatalf("css status=%d body=%.120s", css.StatusCode, cssBody)
+	}
+	js, err := http.Get(ts.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsBody, _ := io.ReadAll(js.Body)
+	js.Body.Close()
+	if js.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "/api/conversations") {
+		t.Fatalf("js status=%d body=%.120s", js.StatusCode, jsBody)
 	}
 }
 

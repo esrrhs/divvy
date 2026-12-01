@@ -426,3 +426,37 @@ func TestSurfaceWriteRetriesDroppedInsert(t *testing.T) {
 		t.Fatalf("insert attempts = %d, want 2", len(pg.inserted))
 	}
 }
+
+func TestTurnDetectsNativeDialogQuota(t *testing.T) {
+	orig := backends.ScanNativeDialogs
+	t.Cleanup(func() { backends.ScanNativeDialogs = orig })
+	backends.ScanNativeDialogs = func([]string) string {
+		return backends.FormatDialogChrome([]backends.NativeDialog{{
+			Title: "用量提示", Class: "#32770", Texts: []string{"本月额度已用完"}, Buttons: []string{"确定"},
+		}})
+	}
+	pg := &fakePage{
+		assistant: []assistantSnap{{0, ""}, {1, "partial"}},
+		chrome:    []chromeSnap{{[]string{"发送"}}},
+	}
+	d := newFakeDriver(t, testProfile(".agent"), pg)
+	_, err := d.Turn(context.Background(), backends.Request{Prompt: "task"}, nil)
+	if !errors.Is(err, backends.ErrQuotaExceeded) {
+		t.Fatalf("native dialog should trip quota, err = %v", err)
+	}
+}
+
+func TestTurnUpgradeButtonAloneDoesNotTripQuota(t *testing.T) {
+	pg := &fakePage{
+		assistant: []assistantSnap{{0, ""}, {1, "done"}},
+		chrome:    []chromeSnap{{[]string{"发送", "升级套餐"}}},
+	}
+	d := newFakeDriver(t, testProfile(".agent"), pg)
+	reply, err := d.Turn(context.Background(), backends.Request{Prompt: "task"}, nil)
+	if err != nil {
+		t.Fatalf("in-page upgrade button must not trip failover: %v", err)
+	}
+	if reply.Text != "done" {
+		t.Fatalf("reply = %q", reply.Text)
+	}
+}

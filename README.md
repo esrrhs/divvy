@@ -105,7 +105,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 ## 单 exe
 
-- 当前窗口显示内置占位页；桌面窗口用系统 WebView2 运行时（Windows 10/11 自带），不依赖 Node、外部浏览器或 sidecar。运行日志在 `<datadir>/divvy.log`。
+- 窗口显示内置桌面 UI（目录侧栏、对话、执行者切换、/goal 与设置），由 Go 嵌入的静态页面提供，不依赖 Node、外部浏览器或 sidecar。桌面窗口用系统 WebView2 运行时（Windows 10/11 自带）。运行日志在 `<datadir>/divvy.log`。
 - 数据（对话 JSON）在用户数据目录；`-datadir` 可改。
 - 跨平台构建：`GOOS=windows GOARCH=amd64 go build ./cmd/divvy`（UI 与 Windows 驱动可编译；窗口驱动目前仅 Windows 生效）。
 - `make build-windows` 直接产出 `bin/divvy.exe`。
@@ -114,9 +114,9 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 - GUI 驱动和桌面窗口目前仅 Windows 10/11；macOS/Linux 可用 `-web` 启动 UI，但 GUI 执行者会显示不可用。
 - 如果启动时报“无法创建桌面窗口”，安装 Microsoft Edge WebView2 Runtime，或临时用 `-web` 打开。
-- 应用需要已登录且聊天窗口可见；锁屏/最小化到托盘时可能读不到内容。
+- 应用需要已登录且聊天窗口可操作。最小化窗口会尝试自动还原；如果仍还原不了（例如缩到托盘），会给出明确错误而不是空读。锁屏或尚未登录时会检测并直接报错，不会尝试注入按键或绕过会话保护。
 - 读回的是“屏幕上新增的文本”，应用自己画的工具日志也会进入回复。
-- 一个应用窗口就是一条底层聊天线程；多个 divvy 对话共用同一应用会共享上下文。
+- 一个应用窗口就是一条底层聊天线程。两个 divvy 对话不能同时操作同一执行者：并发会直接拒绝；先后使用同一窗口时会强制交接并附上隔离说明，避免上下文被悄悄串在一起。无法在同一窗口里做到完全隔离。
 - 同一工作目录同一时间只允许一个对话执行（divvy 会拒绝并发），避免两个应用同时改文件。
 
 ## 开发

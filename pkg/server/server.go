@@ -41,6 +41,8 @@ type Server struct {
 	mu           sync.Mutex
 	runs         map[string]*backendRun
 	workdirLocks map[string]string // canonical workdir -> conversation id
+	backendBusy  map[string]string // executor name -> running conversation id
+	backendLast  map[string]string // executor name -> last conversation that used it
 	settings     Settings
 }
 
@@ -52,7 +54,7 @@ func WithToken(token string) Option {
 	return func(s *Server) { s.token = token }
 }
 
-// WithStatic serves built frontend assets instead of the placeholder page.
+// WithStatic serves built frontend assets instead of the embedded UI.
 func WithStatic(assets fs.FS) Option {
 	return func(s *Server) { s.static = assets }
 }
@@ -101,6 +103,8 @@ func New(dataDir string, opts ...Option) (*Server, error) {
 		agents:       agent.EmptySupervisor{},
 		runs:         map[string]*backendRun{},
 		workdirLocks: map[string]string{},
+		backendBusy:  map[string]string{},
+		backendLast:  map[string]string{},
 		settings:     defaultSettings(),
 	}
 	for _, opt := range opts {

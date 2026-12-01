@@ -1,4 +1,4 @@
-# Divvy build tasks: one binary with a built-in placeholder page.
+# Divvy build tasks: one binary with a built-in desktop UI.
 # `make build` also hides the console window on Windows.
 
 EXE     := $(shell go env GOEXE)

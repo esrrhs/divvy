@@ -12,6 +12,7 @@ import (
 type conversationView struct {
 	Conversation
 	ContextNote   string `json:"context_note"`
+	ShareWarning  string `json:"share_warning,omitempty"`
 	RunPhase      string `json:"run_phase,omitempty"`
 	BackendActive bool   `json:"backend_active,omitempty"`
 	BackendStage  string `json:"backend_stage,omitempty"`
@@ -206,6 +207,7 @@ func (s *Server) viewConversation(c *Conversation) conversationView {
 	v := conversationView{
 		Conversation: *c,
 		ContextNote:  delegateContextNote(backendName(c)),
+		ShareWarning: s.shareWarningFor(c),
 	}
 	if run := s.backendRun(c.ID); run != nil {
 		stage, live := run.snapshotState()

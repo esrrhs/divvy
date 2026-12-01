@@ -220,3 +220,7 @@ func (a *psAutomation) Submit(ctx context.Context, hwnd int64, in backends.Input
 	}
 	return true, nil
 }
+
+func (a *psAutomation) Restore(_ context.Context, hwnd int64) error {
+	return backends.EnsureWindowAccessible(hwnd)
+}

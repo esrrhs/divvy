@@ -258,6 +258,8 @@ func defaultQuotaPatterns() []string {
 		`(?i)out of (quota|credits)`,
 		`(?i)(credit|balance).{0,20}(insufficient|exhausted|used up)`,
 		`(?i)rate limit.{0,20}(reached|exceeded)`,
+		`(?i)(已达|达到).{0,8}(上限|限额)`,
+		`(?i)please (upgrade|renew).{0,20}(plan|subscription)`,
 	}
 }
 

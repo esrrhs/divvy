@@ -114,6 +114,10 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 	log.Info("turn start",
 		"profile", p.Name, "workdir", req.WorkDir,
 		"prompt_len", len(req.Prompt), "handoff_len", len(req.Handoff), "force_handoff", req.ForceHandoff)
+	if err := CheckDesktopAccess(); err != nil {
+		log.Error("turn desktop inaccessible", "error", err)
+		return reply, err
+	}
 	if err := s.Open(ctx); err != nil {
 		log.Error("turn open failed", "error", err)
 		return reply, asUnavailable(err)

@@ -5,15 +5,15 @@ import (
 	"io/fs"
 )
 
-// placeholderFS holds the built-in homepage shown by the desktop window
-// and browser mode.
+// uiFS holds the built-in desktop UI shown by the WebView2 window
+// and by browser mode (`-web`).
 //
-//go:embed placeholder/index.html
-var placeholderFS embed.FS
+//go:embed ui/*
+var uiFS embed.FS
 
-// defaultStaticFS serves the placeholder tree rooted at its own folder.
+// defaultStaticFS serves the UI tree rooted at the ui folder.
 func defaultStaticFS() fs.FS {
-	sub, err := fs.Sub(placeholderFS, "placeholder")
+	sub, err := fs.Sub(uiFS, "ui")
 	if err != nil {
 		// embed paths are compile-time constants; this cannot fail.
 		panic(err)

@@ -23,8 +23,35 @@ func (s *guiSurface) Open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if win.Minimized {
+		if rerr := s.driver.auto.Restore(ctx, win.Hwnd); rerr != nil {
+			return rerr
+		}
+		if refreshed, ok := s.driver.findWindow(ctx); ok {
+			win = refreshed
+		}
+		if win.Minimized {
+			return backends.MinimizedWindowError(s.driver.profile.Name)
+		}
+	}
 	s.win = win
 	s.key = windowKey(win)
+	return nil
+}
+
+func (s *guiSurface) Setup(_ context.Context, req backends.Request) error {
+	if strings.TrimSpace(req.ConversationID) == "" {
+		return nil
+	}
+	s.driver.stateMu.Lock()
+	defer s.driver.stateMu.Unlock()
+	if s.driver.lastConv != "" && s.driver.lastConv != req.ConversationID {
+		// Same window, different divvy conversation: treat the thread as
+		// fresh so RunTurn prepends the handoff instead of silently
+		// continuing the previous in-app transcript.
+		s.driver.threadKey = ""
+	}
+	s.driver.lastConv = req.ConversationID
 	return nil
 }
 
@@ -40,7 +67,7 @@ func (s *guiSurface) Begin(ctx context.Context) (bool, backends.Observation, err
 	s.driver.stateMu.Unlock()
 	return fresh, backends.Observation{
 		Busy:   s.driver.busy.Match(buttons),
-		Chrome: snap.Title + "\n" + buttons,
+		Chrome: snap.Chrome(),
 	}, nil
 }
 
@@ -71,7 +98,7 @@ func (s *guiSurface) Observe(ctx context.Context) (backends.Observation, error) 
 	return backends.Observation{
 		Reply:  StripEcho(strings.TrimSpace(delta), s.prompt),
 		Busy:   s.driver.busy.Match(buttons),
-		Chrome: snap.Title + "\n" + buttons,
+		Chrome: snap.Chrome(),
 	}, nil
 }
 

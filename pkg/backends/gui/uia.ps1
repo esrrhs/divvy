@@ -44,10 +44,31 @@ public static class DivvyNative {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SwitchToThisWindow(IntPtr hWnd, bool altTab);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    public static System.Collections.ArrayList OwnedDialogHwnds(IntPtr owner, uint pid) {
+        var list = new System.Collections.ArrayList();
+        EnumWindows((h, l) => {
+            if (h == owner) return true;
+            if (!IsWindowVisible(h)) return true;
+            uint wpid = 0;
+            GetWindowThreadProcessId(h, out wpid);
+            if (wpid != pid) return true;
+            IntPtr own = GetWindow(h, 4);
+            var cls = new StringBuilder(256);
+            GetClassName(h, cls, 256);
+            string name = cls.ToString();
+            if (own == owner || name == "#32770") { list.Add(h.ToInt64()); }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
@@ -121,6 +142,10 @@ function Invoke-List {
         $w = $rect.Right - $rect.Left
         $hh = $rect.Bottom - $rect.Top
       }
+      $minimized = $false
+      $visible = $true
+      try { $minimized = [DivvyNative]::IsIconic($h) } catch { }
+      try { $visible = [DivvyNative]::IsWindowVisible($h) } catch { }
       [void]$rows.Add([pscustomobject]@{
         pid = $p.Id
         hwnd = $h.ToInt64()
@@ -128,6 +153,8 @@ function Invoke-List {
         process = $p.ProcessName
         width = $w
         height = $hh
+        minimized = [bool]$minimized
+        visible = [bool]$visible
       })
     } catch { }
   }
@@ -191,13 +218,73 @@ function Invoke-Dump {
     } catch { }
   }
   $title = Get-TopTitle
+  $dialogs = @(Collect-OwnedDialogs)
   Write-Result ([pscustomobject]@{
     hwnd = $Hwnd
     title = $title
     texts = @($texts)
     edits = @($edits)
     buttons = @($buttons)
+    dialogs = @($dialogs)
   })
+}
+
+function Collect-OwnedDialogs {
+  $rows = New-Object System.Collections.ArrayList
+  $pid = [uint32]0
+  try {
+    [void][DivvyNative]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$pid)
+  } catch { return @() }
+  if ($pid -eq 0) { return @() }
+  $hwnds = $null
+  try { $hwnds = [DivvyNative]::OwnedDialogHwnds([IntPtr]$Hwnd, $pid) } catch { return @() }
+  if ($null -eq $hwnds) { return @() }
+  foreach ($raw in $hwnds) {
+    try {
+      $dh = [int64]$raw
+      if ($dh -le 0) { continue }
+      $sb = New-Object System.Text.StringBuilder 512
+      [void][DivvyNative]::GetWindowText([IntPtr]$dh, $sb, 512)
+      $dtitle = $sb.ToString()
+      $cls = New-Object System.Text.StringBuilder 256
+      [void][DivvyNative]::GetClassName([IntPtr]$dh, $cls, 256)
+      $dtexts = New-Object System.Collections.ArrayList
+      $dbuttons = New-Object System.Collections.ArrayList
+      $el = $null
+      try { $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$dh) } catch { }
+      if ($null -ne $el) {
+        $stack = New-Object System.Collections.Stack
+        [void]$stack.Push($el)
+        $count = 0
+        while ($stack.Count -gt 0 -and $count -lt 400) {
+          $node = $stack.Pop()
+          $count++
+          try {
+            $cur = $node.Current
+            $nm = [string]$cur.Name
+            if (-not [string]::IsNullOrWhiteSpace($nm)) {
+              if ($cur.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                [void]$dbuttons.Add($nm.Trim())
+              } else {
+                [void]$dtexts.Add($nm.Trim())
+              }
+            }
+            $kids = Get-Children $node
+            for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+              [void]$stack.Push($kids[$i])
+            }
+          } catch { }
+        }
+      }
+      [void]$rows.Add([pscustomobject]@{
+        title = $dtitle
+        class = $cls.ToString()
+        texts = @($dtexts)
+        buttons = @($dbuttons)
+      })
+    } catch { }
+  }
+  return @($rows)
 }
 
 function Find-Input($root) {

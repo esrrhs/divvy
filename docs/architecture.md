@@ -11,7 +11,7 @@ cmd/divvy            单 exe 入口：flag、用户数据目录、注册驱动�
             ├─ Surface / RunTurn   动作接口与轮次策略（surface.go）
             ├─ gui                 Windows UI Automation 适配器
             └─ cdp                 Chrome DevTools Protocol 适配器
-pkg/server/placeholder/  内置占位页
+pkg/server/ui/           内置桌面 UI（Go embed 的静态页面）
 ```
 
 依赖方向：`agent` 是最内层的虚拟接口，`backends` 实现它，`server` 只依赖 `agent`，`cmd` 负责把具体 Registry/驱动注入。平台适配器只实现 `Surface` 的原子动作（Open/Begin/Draft/Write/Submit/Observe/Close），交接、轮询、稳定、实时输出、额度、截断都在 `RunTurn` 里；接新平台不需要改 server/UI。
@@ -95,7 +95,7 @@ POST /api/conversations/{id}/messages
 
 ## 单 exe 与数据
 
-- 当前窗口显示内置占位页；运行时不带任何外部前端文件。
+- 窗口显示内置桌面 UI（`pkg/server/ui`，Go embed）；运行时不带任何外部前端文件，也不再依赖已删除的 `web/` 构建树。
 - 对话存在用户数据目录：Windows `%APPDATA%\divvy`，macOS `~/Library/Application Support/divvy`，Linux `~/.config/divvy`（`DIVVY_DATA` 可覆盖）。
 - 启动默认打开原生 WebView2 桌面窗口；`-web` 退回浏览器，`-no-open` 用于服务器/CI。loopback + 一次性 token + Host allowlist 防止别的页面调用 API。
 
@@ -103,4 +103,6 @@ POST /api/conversations/{id}/messages
 
 - 只绑定 `127.0.0.1`，每个进程生成随机 token；`Host` 只接受 loopback。
 - 工作目录锁防止两个对话让不同应用同时写同一目录。
-- 驱动发送按键前验证目标窗口在前台；抢不到前台就失败，不盲目注入。
+- 同一执行者同时只允许一个对话占用其窗口；另一个对话会收到明确错误。先后共用同一窗口时强制交接并写入隔离说明。
+- 驱动发送按键前验证目标窗口在前台；抢不到前台就失败，不盲目注入。最小化窗口会先尝试还原；锁屏或未登录时直接失败，不会绕过会话保护。
+- 额度检测会把应用的原生对话框（标题、正文、按钮）并进 chrome，与页面内文案走同一条备选切换路径。

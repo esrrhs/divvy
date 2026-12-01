@@ -12,13 +12,15 @@ import (
 )
 
 type fakeAuto struct {
-	mu      sync.Mutex
-	wins    []Window
-	snaps   []Snapshot
-	dumpIdx int
-	sent    []string
-	sendErr error
-	avail   error
+	mu         sync.Mutex
+	wins       []Window
+	snaps      []Snapshot
+	dumpIdx    int
+	sent       []string
+	sendErr    error
+	avail      error
+	restoreErr error
+	restored   int
 }
 
 func (f *fakeAuto) Available(context.Context) error { return f.avail }
@@ -58,6 +60,22 @@ func (f *fakeAuto) Type(_ context.Context, _ int64, text string, _ backends.Inpu
 
 func (f *fakeAuto) Submit(context.Context, int64, backends.InputProfile) (bool, error) {
 	return true, nil
+}
+
+func (f *fakeAuto) Restore(_ context.Context, hwnd int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.restoreErr != nil {
+		return f.restoreErr
+	}
+	f.restored++
+	for i := range f.wins {
+		if f.wins[i].Hwnd == hwnd {
+			f.wins[i].Minimized = false
+			f.wins[i].Visible = true
+		}
+	}
+	return nil
 }
 
 func (f *fakeAuto) setSnaps(snaps ...Snapshot) {
@@ -326,5 +344,137 @@ func TestDriverHonorsContextCancel(t *testing.T) {
 	}
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("cancel was slow: %v", time.Since(start))
+	}
+}
+
+func TestSnapshotChromeIncludesDialogs(t *testing.T) {
+	s := &Snapshot{
+		Title:   "Qoder",
+		Buttons: stringList{"发送"},
+		Dialogs: []NativeDialog{{Title: "额度已用完", Texts: []string{"请升级套餐后再试"}}},
+	}
+	got := s.Chrome()
+	for _, sub := range []string{"Qoder", "发送", "额度已用完", "请升级套餐后再试"} {
+		if !strings.Contains(got, sub) {
+			t.Fatalf("chrome missing %q: %q", sub, got)
+		}
+	}
+}
+
+func TestDriverRestoresMinimizedWindow(t *testing.T) {
+	win := baseWindow()
+	win.Minimized = true
+	auto := &fakeAuto{wins: []Window{win}}
+	auto.setSnaps(
+		Snapshot{Texts: []string{"old"}},
+		Snapshot{Texts: []string{"old", "do it"}},
+		Snapshot{Texts: []string{"old", "do it", "done"}},
+	)
+	d := newTestDriver(t, auto)
+	reply, err := d.Turn(context.Background(), backends.Request{Prompt: "do it"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Text != "done" {
+		t.Fatalf("reply = %q", reply.Text)
+	}
+	if auto.restored != 1 {
+		t.Fatalf("restored = %d", auto.restored)
+	}
+}
+
+func TestDriverMinimizedRestoreFailure(t *testing.T) {
+	win := baseWindow()
+	win.Minimized = true
+	auto := &fakeAuto{
+		wins:       []Window{win},
+		restoreErr: backends.MinimizedWindowError("fake"),
+	}
+	d := newTestDriver(t, auto)
+	_, err := d.Turn(context.Background(), backends.Request{Prompt: "do it"}, nil)
+	if !errors.Is(err, backends.ErrUnavailable) || !strings.Contains(err.Error(), "最小化") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDriverNewConversationForcesFreshThread(t *testing.T) {
+	auto := &fakeAuto{wins: []Window{baseWindow()}}
+	auto.setSnaps(
+		Snapshot{Texts: []string{"old"}},
+		Snapshot{Texts: []string{"old", "one"}},
+		Snapshot{Texts: []string{"old", "one", "first"}},
+	)
+	d := newTestDriver(t, auto)
+	if _, err := d.Turn(context.Background(), backends.Request{Prompt: "one", ConversationID: "conv_a", Handoff: "BRIEF-A"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	auto.setSnaps(
+		Snapshot{Texts: []string{"first"}},
+		Snapshot{Texts: []string{"first", "two"}},
+		Snapshot{Texts: []string{"first", "two", "second"}},
+	)
+	reply, err := d.Turn(context.Background(), backends.Request{Prompt: "two", ConversationID: "conv_b", Handoff: "BRIEF-B", ForceHandoff: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply.Text, "second") {
+		t.Fatalf("reply = %q", reply.Text)
+	}
+	got := auto.sentPrompts()
+	if len(got) < 2 || !strings.Contains(got[1], "BRIEF-B") {
+		t.Fatalf("second prompt should include isolation handoff: %q", got)
+	}
+}
+
+func TestDriverIgnoresZeroHwndTrayWindows(t *testing.T) {
+	auto := &fakeAuto{wins: []Window{{
+		PID: 7, Hwnd: 0, Title: "Fake App", Process: "FakeApp", Width: 800, Height: 600, Minimized: true,
+	}}}
+	d := newTestDriver(t, auto)
+	_, err := d.Turn(context.Background(), backends.Request{Prompt: "do it"}, nil)
+	if !errors.Is(err, backends.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "没有找到") {
+		t.Fatalf("tray/no-hwnd error should be explicit, got %v", err)
+	}
+	if auto.restored != 0 {
+		t.Fatalf("must not restore a window without a handle: %d", auto.restored)
+	}
+}
+
+func TestDriverQuotaFromOwnedDialogUsesDefaultPatterns(t *testing.T) {
+	auto := &fakeAuto{wins: []Window{baseWindow()}}
+	auto.setSnaps(
+		Snapshot{Title: "Fake App", Buttons: stringList{"发送"}},
+		Snapshot{Title: "Fake App", Buttons: stringList{"发送"}, Texts: stringList{"do it"}},
+		Snapshot{
+			Title:   "Fake App",
+			Buttons: stringList{"发送"},
+			Texts:   stringList{"do it", "partial"},
+			Dialogs: []NativeDialog{{Title: "用量提示", Class: "#32770", Texts: []string{"本月额度已用完"}, Buttons: []string{"确定"}}},
+		},
+	)
+	d := newTestDriver(t, auto)
+	_, err := d.Turn(context.Background(), backends.Request{Prompt: "do it"}, nil)
+	if !errors.Is(err, backends.ErrQuotaExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDriverUpgradeButtonAloneDoesNotTripQuota(t *testing.T) {
+	auto := &fakeAuto{wins: []Window{baseWindow()}}
+	auto.setSnaps(
+		Snapshot{Title: "Fake App", Buttons: stringList{"发送", "升级套餐"}},
+		Snapshot{Title: "Fake App", Buttons: stringList{"发送", "升级套餐"}, Texts: stringList{"do it"}},
+		Snapshot{Title: "Fake App", Buttons: stringList{"发送", "升级套餐"}, Texts: stringList{"do it", "done"}},
+	)
+	d := newTestDriver(t, auto)
+	reply, err := d.Turn(context.Background(), backends.Request{Prompt: "do it"}, nil)
+	if err != nil {
+		t.Fatalf("upgrade button must not trip failover: %v", err)
+	}
+	if !strings.Contains(reply.Text, "done") {
+		t.Fatalf("reply = %q", reply.Text)
 	}
 }

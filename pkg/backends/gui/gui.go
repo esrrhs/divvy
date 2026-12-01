@@ -24,12 +24,14 @@ import (
 
 // Window is one top-level app window found by the platform layer.
 type Window struct {
-	PID     int    `json:"pid"`
-	Hwnd    int64  `json:"hwnd"`
-	Title   string `json:"title"`
-	Process string `json:"process"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
+	PID       int    `json:"pid"`
+	Hwnd      int64  `json:"hwnd"`
+	Title     string `json:"title"`
+	Process   string `json:"process"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Minimized bool   `json:"minimized,omitempty"`
+	Visible   bool   `json:"visible,omitempty"`
 }
 
 // Control is one editable control found in the window.
@@ -46,12 +48,16 @@ type Control struct {
 
 // Snapshot is one reading of the window's visible text.
 type Snapshot struct {
-	Hwnd    int64      `json:"hwnd"`
-	Title   string     `json:"title"`
-	Texts   stringList `json:"texts"`
-	Edits   []Control  `json:"edits"`
-	Buttons stringList `json:"buttons"`
+	Hwnd    int64          `json:"hwnd"`
+	Title   string         `json:"title"`
+	Texts   stringList     `json:"texts"`
+	Edits   []Control      `json:"edits"`
+	Buttons stringList     `json:"buttons"`
+	Dialogs []NativeDialog `json:"dialogs,omitempty"`
 }
+
+// NativeDialog is a process-owned dialog captured alongside the main window.
+type NativeDialog = backends.NativeDialog
 
 // Flatten renders the visible transcript as one string. Editable fields are
 // excluded on purpose: the composer still holds (part of) the prompt and
@@ -81,6 +87,15 @@ func (s *Snapshot) Flatten() string {
 	return out
 }
 
+// Chrome returns window title, button labels and owned-dialog text used
+// for quota detection, including prompts that only appear in a native dialog.
+func (s *Snapshot) Chrome() string {
+	if s == nil {
+		return ""
+	}
+	return backends.JoinChrome(s.Title, strings.Join(s.Buttons, "\n"), backends.FormatDialogChrome(s.Dialogs))
+}
+
 // automation is the platform hook: list windows, dump the UIA tree, and
 // deliver a prompt. It is an interface so the settle/diff logic is testable
 // without a real desktop.
@@ -90,6 +105,8 @@ type automation interface {
 	Dump(ctx context.Context, hwnd int64) (*Snapshot, error)
 	Type(ctx context.Context, hwnd int64, text string, in backends.InputProfile) error
 	Submit(ctx context.Context, hwnd int64, in backends.InputProfile) (bool, error)
+	// Restore brings a minimized window back when the session is interactive.
+	Restore(ctx context.Context, hwnd int64) error
 }
 
 // Driver implements backends.Driver for one GUI app.
@@ -105,6 +122,7 @@ type Driver struct {
 
 	stateMu   sync.Mutex
 	threadKey string
+	lastConv  string
 }
 
 // New builds a driver for a profile. The platform layer is selected at build

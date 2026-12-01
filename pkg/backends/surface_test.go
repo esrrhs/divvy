@@ -21,9 +21,15 @@ type fakeSurface struct {
 	rich    string
 	richErr error
 	closed  bool
+	opens   int
 }
 
-func (f *fakeSurface) Open(context.Context) error { return nil }
+func (f *fakeSurface) Open(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.opens++
+	return nil
+}
 
 func (f *fakeSurface) Begin(context.Context) (bool, Observation, error) {
 	return f.fresh, f.init, nil
@@ -257,5 +263,135 @@ func TestRunTurnRichHTMLIsOptional(t *testing.T) {
 	reply, err = RunTurn(context.Background(), runnerProfile(), quotaMatcher(t), failing, Request{Prompt: "task"}, nil)
 	if err != nil || reply.Text != "ok" || reply.HTML != "" {
 		t.Fatalf("rich failure should keep the text reply: %+v err=%v", reply, err)
+	}
+}
+
+func TestRunTurnDesktopLocked(t *testing.T) {
+	orig := inspectDesktop
+	t.Cleanup(func() { inspectDesktop = orig })
+	inspectDesktop = func() DesktopAccess {
+		return DesktopAccess{State: AccessLocked, Message: "会话已锁定"}
+	}
+	sf := &fakeSurface{fresh: true, obs: []Observation{{}, {Reply: "ok"}}}
+	_, err := RunTurn(context.Background(), runnerProfile(), quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
+	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "会话已锁定") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(sf.writes) != 0 || sf.opens != 0 {
+		t.Fatalf("must not open or type while the session is locked (opens=%d writes=%d)", sf.opens, len(sf.writes))
+	}
+}
+
+func TestRunTurnDesktopDisconnected(t *testing.T) {
+	orig := inspectDesktop
+	t.Cleanup(func() { inspectDesktop = orig })
+	inspectDesktop = func() DesktopAccess { return DesktopAccess{State: AccessDisconnected} }
+	sf := &fakeSurface{fresh: true, obs: []Observation{{}, {Reply: "ok"}}}
+	_, err := RunTurn(context.Background(), runnerProfile(), quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
+	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "没有已登录") {
+		t.Fatalf("err = %v", err)
+	}
+	if sf.opens != 0 || len(sf.writes) != 0 {
+		t.Fatalf("must not open or type while logged out (opens=%d writes=%d)", sf.opens, len(sf.writes))
+	}
+}
+
+func defaultQuota(t *testing.T) *Matcher {
+	t.Helper()
+	m, err := NewMatcher(defaultQuotaPatterns())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestDefaultQuotaPatternsHitDialogsNotUpgradeButton(t *testing.T) {
+	m := defaultQuota(t)
+	hits := []string{
+		"本月额度已用完",
+		"额度不足，请稍后",
+		"usage limit reached",
+		"quota exceeded",
+		"out of credits",
+		"credit balance exhausted",
+		"rate limit exceeded",
+		"已达上限",
+		"please upgrade your plan",
+		FormatDialogChrome([]NativeDialog{{
+			Title:   "用量提示",
+			Class:   "#32770",
+			Texts:   []string{"本月额度已耗尽"},
+			Buttons: []string{"确定"},
+		}}),
+	}
+	for _, text := range hits {
+		if !m.Match(text) {
+			t.Fatalf("default quota should match %q", text)
+		}
+	}
+	misses := []string{
+		"升级套餐",
+		"Upgrade",
+		"请升级套餐后再试",
+		"发送",
+		"本月还可使用 3 次",
+		FormatDialogChrome([]NativeDialog{{Title: "账号", Buttons: []string{"升级套餐", "关闭"}}}),
+	}
+	for _, text := range misses {
+		if m.Match(text) {
+			t.Fatalf("default quota must not match upgrade/chrome noise %q", text)
+		}
+	}
+}
+
+func TestRunTurnIgnoresStandaloneUpgradeButton(t *testing.T) {
+	upgrade := "发送\n升级套餐"
+	sf := &fakeSurface{
+		fresh: true,
+		init:  Observation{Chrome: upgrade},
+		obs:   []Observation{{Chrome: upgrade}, {Reply: "done", Chrome: upgrade}},
+	}
+	reply, err := RunTurn(context.Background(), runnerProfile(), defaultQuota(t), sf, Request{Prompt: "task"}, nil)
+	if err != nil {
+		t.Fatalf("upgrade button must not trip failover: %v", err)
+	}
+	if reply.Text != "done" {
+		t.Fatalf("reply = %q", reply.Text)
+	}
+}
+
+func TestRunTurnQuotaFromNativeDialogUsesDefaultPatterns(t *testing.T) {
+	chrome := FormatDialogChrome([]NativeDialog{{
+		Title:   "用量提示",
+		Class:   "#32770",
+		Texts:   []string{"本月额度已用完"},
+		Buttons: []string{"确定"},
+	}})
+	sf := &fakeSurface{
+		fresh: true,
+		obs:   []Observation{{}, {Reply: "partial", Chrome: chrome}},
+	}
+	_, err := RunTurn(context.Background(), runnerProfile(), defaultQuota(t), sf, Request{Prompt: "task"}, nil)
+	if !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunTurnQuotaFromNativeDialogChrome(t *testing.T) {
+	chrome := FormatDialogChrome([]NativeDialog{{
+		Title:   "用量提示",
+		Texts:   []string{"本月额度已用完，请升级后再试"},
+		Buttons: []string{"确定"},
+	}})
+	sf := &fakeSurface{
+		fresh: true,
+		obs: []Observation{
+			{},
+			{Reply: "partial", Chrome: chrome},
+		},
+	}
+	_, err := RunTurn(context.Background(), runnerProfile(), quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
+	if !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("err = %v", err)
 	}
 }
