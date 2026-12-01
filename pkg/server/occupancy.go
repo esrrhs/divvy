@@ -75,6 +75,12 @@ func (s *Server) previousBackendConvLocked(backend, convID string) string {
 }
 
 func (s *Server) shareWarningFor(c *Conversation) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shareWarningForLocked(c)
+}
+
+func (s *Server) shareWarningForLocked(c *Conversation) string {
 	name := backendName(c)
 	if name == "" {
 		return ""
