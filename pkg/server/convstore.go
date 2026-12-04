@@ -343,9 +343,12 @@ func workdirHandoffTranscriptPath(workdir, id string) string {
 // writeHandoffTranscript exports the full upper transcript for the next app.
 // The handoff brief is deliberately compressed; this file is the lossless
 // fallback for long conversations and is only referenced by path.
-func (s *Server) writeHandoffTranscript(c *Conversation) (string, error) {
+// conversationMarkdown renders the full upper transcript as Markdown. It is
+// shared by the handoff file and the user-facing /export endpoint so an
+// exported conversation matches what the next agent receives.
+func conversationMarkdown(c *Conversation) string {
 	if c == nil || len(c.Messages) == 0 {
-		return "", nil
+		return ""
 	}
 	var b strings.Builder
 	b.WriteString("# divvy 上层会话完整记录\n\n")
@@ -373,8 +376,14 @@ func (s *Server) writeHandoffTranscript(c *Conversation) (string, error) {
 		}
 		fmt.Fprintf(&b, "## %s · %s\n\n%s\n\n", m.CreatedAt.UTC().Format("2006-01-02 15:04:05Z"), label, m.Text)
 	}
+	return b.String()
+}
 
-	data := b.String()
+func (s *Server) writeHandoffTranscript(c *Conversation) (string, error) {
+	data := conversationMarkdown(c)
+	if data == "" {
+		return "", nil
+	}
 	var path string
 	if c.WorkDir != "" {
 		primary := workdirHandoffTranscriptPath(c.WorkDir, c.ID)

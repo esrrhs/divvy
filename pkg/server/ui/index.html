@@ -15,6 +15,7 @@
           <span class="tag">代理层</span>
         </div>
         <button type="button" id="btn-new" class="btn primary">新对话</button>
+        <input id="conv-search" class="conv-search" type="search" placeholder="搜索标题 / 目录 / 执行者…" autocomplete="off">
       </header>
       <div id="conv-list" class="conv-list"></div>
       <footer class="sidebar-foot">
@@ -28,6 +29,8 @@
           <p id="chat-meta" class="muted"></p>
         </div>
         <div class="head-right" id="head-actions" hidden>
+          <button type="button" id="btn-rename" class="btn ghost sm" title="重命名对话">重命名</button>
+          <button type="button" id="btn-export" class="btn ghost sm" title="导出为 Markdown">导出</button>
           <label class="field inline">
             执行者
             <select id="backend-select"></select>
@@ -84,6 +87,20 @@
       <div class="modal-actions">
         <button type="button" id="btn-new-cancel" class="btn">取消</button>
         <button type="button" id="btn-new-create" class="btn primary">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-rename" class="modal" hidden>
+    <div class="modal-card">
+      <h2>重命名对话</h2>
+      <label class="field">标题
+        <input id="rename-title" type="text" maxlength="120" placeholder="给这个对话起个名字">
+      </label>
+      <p id="rename-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-rename-cancel" class="btn">取消</button>
+        <button type="button" id="btn-rename-save" class="btn primary">保存</button>
       </div>
     </div>
   </div>

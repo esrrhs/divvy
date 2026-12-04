@@ -2,9 +2,11 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // conversationView is the API shape: the persisted thread plus live executor
@@ -109,6 +111,67 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
+// handleRenameConversation updates just the display title. The workdir and
+// transcript are untouched, so renaming never changes the underlying thread.
+func (s *Server) handleRenameConversation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "标题不能为空"})
+		return
+	}
+	if utf8.RuneCountInString(title) > 120 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "标题不能超过 120 个字符"})
+		return
+	}
+	id := r.PathValue("id")
+	c, err := s.loadConv(id)
+	if err != nil {
+		writeJSON(w, statusForConvErr(err), map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	latest, err := loadConversation(s.dataDir, id)
+	if err == nil {
+		latest.Title = title
+		err = saveConversation(s.dataDir, latest)
+		c = latest
+	}
+	s.mu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.logger.Info("conversation rename", "conv", id, "title", title)
+	writeJSON(w, http.StatusOK, s.viewConversation(c))
+}
+
+// handleExportConversation streams the upper transcript as Markdown. Filenames
+// use only the validated conversation id so no user-controlled header injection
+// is possible; the display title is written inside the document instead.
+func (s *Server) handleExportConversation(w http.ResponseWriter, r *http.Request) {
+	c, err := s.loadConv(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, statusForConvErr(err), map[string]string{"error": err.Error()})
+		return
+	}
+	data := conversationMarkdown(c)
+	if data == "" {
+		data = fmt.Sprintf("# %s\n\n（还没有消息）\n", c.Title)
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.md\"", c.ID))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(data))
+}
+
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text string `json:"text"`
@@ -138,11 +201,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.startDelegateTurn(c, text, ""); err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, errConversationRunning) {
-			status = http.StatusConflict
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	reloaded, err := loadConversation(s.dataDir, c.ID)

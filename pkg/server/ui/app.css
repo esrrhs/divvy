@@ -26,6 +26,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .brand { display: flex; align-items: baseline; gap: 8px; }
 .brand strong { font-size: 18px; color: var(--title); }
 .tag { font-size: 11px; color: var(--accent); border: 1px solid #1f3b57; border-radius: 999px; padding: 1px 8px; }
+.conv-search { width: 100%; background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font: inherit; }
+.conv-search:focus { outline: 1px solid var(--accent-2); }
 .conv-list { flex: 1; overflow: auto; padding: 8px; }
 .dir-group { margin-bottom: 10px; }
 .dir-name { font-size: 11px; color: var(--muted); padding: 4px 8px; word-break: break-all; }
@@ -40,6 +42,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .main { display: flex; flex-direction: column; min-width: 0; }
 .main-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; border-bottom: 1px solid var(--border); }
 .head-right { display: flex; gap: 10px; align-items: center; }
+.btn.sm { padding: 5px 9px; font-size: 12px; }
 #chat-title { margin: 0; font-size: 16px; color: var(--title); }
 .muted { color: var(--muted); margin: 4px 0 0; }
 #banners { display: flex; flex-direction: column; gap: 0; }
@@ -55,7 +58,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .msg.user { background: var(--user); }
 .msg.assistant { background: var(--assistant); }
 .msg.system { background: var(--system); color: var(--muted); font-size: 13px; }
-.msg .role { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.msg-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.msg .role { font-size: 11px; color: var(--muted); }
+.msg .time { font-size: 11px; color: var(--muted); opacity: .75; margin-left: auto; }
+.msg .btn-copy { border: 0; background: transparent; color: var(--muted); font-size: 11px; padding: 1px 5px; border-radius: 4px; cursor: pointer; opacity: 0; }
+.msg:hover .btn-copy, .msg .btn-copy:focus { opacity: 1; }
+.msg .btn-copy:hover { color: var(--accent); background: var(--panel-2); }
 .msg .body { white-space: pre-wrap; word-break: break-word; }
 .msg .body.rich { white-space: normal; }
 .msg .body.rich pre, .msg .body.rich code { background: #0d1117; border-radius: 6px; }

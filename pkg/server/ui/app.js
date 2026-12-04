@@ -11,6 +11,9 @@
     poll: null,
     pollError: "",
     browsePath: "",
+    query: "",
+    atBottom: true,
+    copiedId: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -21,6 +24,9 @@
     actions: $("head-actions"),
     backend: $("backend-select"),
     abort: $("btn-abort"),
+    rename: $("btn-rename"),
+    exportBtn: $("btn-export"),
+    search: $("conv-search"),
     banners: $("banners"),
     transcript: $("transcript"),
     composer: $("composer"),
@@ -29,6 +35,9 @@
     send: $("btn-send"),
     modalNew: $("modal-new"),
     modalSettings: $("modal-settings"),
+    modalRename: $("modal-rename"),
+    renameTitle: $("rename-title"),
+    renameError: $("rename-error"),
     newTitle: $("new-title"),
     newPath: $("new-path"),
     newBackend: $("new-backend"),
@@ -68,8 +77,18 @@
     return groups;
   }
 
+  function filteredConversations() {
+    const q = state.query.trim().toLowerCase();
+    if (!q) return state.conversations;
+    return state.conversations.filter((c) => {
+      const haystack = [c.title, c.id, c.workdir, c.backend, c.backend_auto ? "auto" : ""]
+        .map((v) => String(v == null ? "" : v).toLowerCase());
+      return haystack.some((v) => v.indexOf(q) >= 0);
+    });
+  }
+
   function renderList() {
-    const groups = groupByDir(state.conversations);
+    const groups = groupByDir(filteredConversations());
     const parts = [];
     for (const [dir, items] of groups) {
       parts.push('<div class="dir-group"><div class="dir-name">' + escapeText(dir) + "</div>");
@@ -88,7 +107,8 @@
       parts.push("</div>");
     }
     if (!parts.length) {
-      els.list.innerHTML = '<p class="muted" style="padding:8px">还没有对话。</p>';
+      const msg = state.query.trim() ? "没有匹配的对话。" : "还没有对话。";
+      els.list.innerHTML = '<p class="muted" style="padding:8px">' + msg + "</p>";
       return;
     }
     els.list.innerHTML = parts.join("");
@@ -157,8 +177,20 @@
           liveBody + "</article>"
       );
     }
+    const atBottom = state.atBottom;
     els.transcript.innerHTML = parts.join("") || '<p class="muted">还没有消息。在下方输入，或使用 /goal 启动验收循环。</p>';
-    els.transcript.scrollTop = els.transcript.scrollHeight;
+    // Only follow the live tail when the user was already at the bottom.
+    // Polling every 1.5s must not yank them back while reading history.
+    if (atBottom) els.transcript.scrollTop = els.transcript.scrollHeight;
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    });
   }
 
   function renderMsg(m) {
@@ -169,7 +201,12 @@
     } else {
       body = '<div class="body">' + escapeText(m.text || "") + "</div>";
     }
-    return '<article class="msg ' + cls + '"><div class="role">' + escapeText(roleLabel(m)) + "</div>" + body + "</article>";
+    const copyable = m.id && (m.text || m.html)
+      ? '<button type="button" class="btn-copy" data-copy="' + escapeAttr(m.id) + '" title="复制这条消息">复制</button>'
+      : "";
+    const head = '<div class="msg-head"><span class="role">' + escapeText(roleLabel(m)) + "</span>" +
+      '<span class="time">' + escapeText(formatTime(m.created_at)) + "</span>" + copyable + "</div>";
+    return '<article class="msg ' + cls + '" data-msg="' + escapeAttr(m.id || "") + '">' + head + body + "</article>";
   }
 
   function renderChat() {
@@ -231,6 +268,8 @@
 
   async function selectConv(id, { quiet } = {}) {
     if (!id) return;
+    const switching = !state.current || state.current.id !== id;
+    if (switching) state.atBottom = true;
     const c = await api("/api/conversations/" + encodeURIComponent(id));
     state.current = c;
     state.pollError = "";
@@ -277,6 +316,7 @@
         body: JSON.stringify({ text }),
       });
       state.current = c;
+      state.atBottom = true;
       els.text.value = "";
       renderChat();
       renderList();
@@ -300,6 +340,63 @@
 
   function closeNew() { els.modalNew.hidden = true; }
   function closeSettings() { els.modalSettings.hidden = true; }
+  function closeRename() { els.modalRename.hidden = true; }
+
+  function openRename() {
+    if (!state.current) return;
+    els.renameError.hidden = true;
+    els.renameTitle.value = state.current.title || "";
+    els.modalRename.hidden = false;
+    els.renameTitle.focus();
+    els.renameTitle.select();
+  }
+
+  async function saveRename() {
+    if (!state.current) return;
+    const title = els.renameTitle.value.trim();
+    els.renameError.hidden = true;
+    if (!title) {
+      els.renameError.textContent = "标题不能为空";
+      els.renameError.hidden = false;
+      return;
+    }
+    try {
+      const c = await api("/api/conversations/" + encodeURIComponent(state.current.id), {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      });
+      state.current = c;
+      const i = state.conversations.findIndex((x) => x.id === c.id);
+      if (i >= 0) state.conversations[i] = c;
+      closeRename();
+      renderChat();
+      renderList();
+    } catch (err) {
+      els.renameError.textContent = err.message;
+      els.renameError.hidden = false;
+    }
+  }
+
+  async function exportConversation() {
+    if (!state.current) return;
+    const url = new URL("/api/conversations/" + encodeURIComponent(state.current.id) + "/export", location.origin);
+    if (token) url.searchParams.set("token", token);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("导出失败（" + res.status + "）");
+      const blob = await res.blob();
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = state.current.id + ".md";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(href);
+    } catch (err) {
+      els.hint.textContent = err.message;
+    }
+  }
 
   async function browse(path) {
     const q = path ? "?path=" + encodeURIComponent(path) : "";
@@ -374,11 +471,17 @@
             }
             if (tag === "A" && name === "href") {
               if (!/^(https?:|mailto:)/i.test(val)) child.removeAttribute(attr.name);
-              else child.setAttribute("target", "_blank");
+              else {
+                child.setAttribute("target", "_blank");
+                child.setAttribute("rel", "noopener noreferrer");
+              }
               continue;
             }
             if (tag === "IMG" && name === "src") {
-              if (!/^(https?:|data:image\/)/i.test(val)) child.removeAttribute(attr.name);
+              // Keep inline bitmaps from CDP screenshots; SVG can carry scripts.
+              if (!/^(https?:|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,)/i.test(val)) {
+                child.removeAttribute(attr.name);
+              }
               continue;
             }
             if (name === "class" || name === "alt" || name === "title" || name === "colspan" || name === "rowspan") continue;
@@ -518,8 +621,84 @@
     }
   });
 
-  [els.modalNew, els.modalSettings].forEach((m) => {
+  [els.modalNew, els.modalSettings, els.modalRename].forEach((m) => {
     m.addEventListener("click", (e) => { if (e.target === m) m.hidden = true; });
+  });
+
+  // Track whether the reader is following the live tail. Only auto-scroll
+  // on re-render when they have not scrolled up to read earlier messages.
+  els.transcript.addEventListener("scroll", () => {
+    const el = els.transcript;
+    state.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  });
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* fall through to the legacy path */ }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  els.transcript.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-copy]");
+    if (!btn || !state.current) return;
+    const id = btn.getAttribute("data-copy");
+    const m = (state.current.messages || []).find((x) => x.id === id);
+    if (!m) return;
+    const text = m.text || (function strip(html) {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return doc.body.textContent || "";
+    })(m.html || "");
+    copyText(text).then((ok) => {
+      state.copiedId = id;
+      btn.textContent = ok ? "已复制" : "复制失败";
+      setTimeout(() => {
+        if (state.copiedId === id) btn.textContent = "复制";
+      }, 1500);
+    });
+  });
+
+  els.search.addEventListener("input", () => {
+    state.query = els.search.value || "";
+    renderList();
+  });
+
+  els.rename.addEventListener("click", openRename);
+  els.exportBtn.addEventListener("click", exportConversation);
+  $("btn-rename-cancel").addEventListener("click", closeRename);
+  $("btn-rename-save").addEventListener("click", saveRename);
+  els.renameTitle.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); saveRename(); }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      els.modalNew.hidden = true;
+      els.modalSettings.hidden = true;
+      els.modalRename.hidden = true;
+      els.browser.hidden = true;
+      return;
+    }
+    // Ctrl/Meta+Enter sends from anywhere in the composer including modals.
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      if (!els.modalNew.hidden || !els.modalSettings.hidden || !els.modalRename.hidden) return;
+      if (!els.composer.hidden) {
+        e.preventDefault();
+        sendMessage(els.text.value.trim());
+      }
+    }
   });
 
   async function restoreSession() {

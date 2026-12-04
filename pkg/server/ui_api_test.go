@@ -41,6 +41,7 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 	for _, needle := range []string{
 		`id="app"`, `id="conv-list"`, `id="composer"`, `id="backend-select"`,
 		`id="btn-abort"`, `id="btn-settings"`, `id="goal-max"`, `id="btn-browse"`,
+		`id="conv-search"`, `id="btn-rename"`, `id="btn-export"`, `id="modal-rename"`,
 		`/app.css`, `/app.js`, "新对话",
 	} {
 		if !strings.Contains(html, needle) {
@@ -66,8 +67,10 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 	for _, needle := range []string{
 		"/api/conversations", "/api/directories", "/api/browse",
 		"/api/settings", "/api/backends", "/abort", "/backend",
-		"/goal", "sanitizeHTML", "Bearer",
-		`name.startsWith("on")`, "https?:|mailto:",
+		"/goal", "sanitizeHTML", "Bearer", "method: \"PATCH\"", "/export",
+		`name.startsWith("on")`, "https?:|mailto:", "rel", "noopener noreferrer",
+		"data:image\\/(?:png|jpe?g|gif|webp|bmp);base64,", "state.atBottom",
+		"data-copy", "navigator.clipboard", "conv-search",
 	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("app.js missing %q", needle)
@@ -229,6 +232,8 @@ func TestUISanitizerContractInAppJS(t *testing.T) {
 		`name.startsWith("on")`,
 		"https?:|mailto:",
 		"data:image",
+		"noopener noreferrer",
+		"jpe?g|gif|webp|bmp",
 		"!ALLOWED[tag]",
 		"divvy.last_conversation",
 		"live_assistant_html",
