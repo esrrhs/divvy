@@ -43,6 +43,8 @@ type Request struct {
 type Update struct {
 	Kind string
 	Text string
+	// HTML is an optional rich rendering of Text for live assistant previews.
+	HTML string
 }
 
 const (

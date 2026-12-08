@@ -1,5 +1,6 @@
 (() => {
   const token = new URLSearchParams(location.search).get("token") || "";
+  const LAST_CONV_KEY = "divvy.last_conversation";
   const state = {
     backends: [],
     defaultBackend: "auto",
@@ -8,6 +9,7 @@
     current: null,
     settings: { goal_max_rounds: 30 },
     poll: null,
+    pollError: "",
     browsePath: "",
   };
 
@@ -106,6 +108,7 @@
 
   function renderBanners(c) {
     const bits = [];
+    if (state.pollError) bits.push('<div class="banner error" id="poll-error">' + escapeText(state.pollError) + "</div>");
     if (c && c.share_warning) bits.push('<div class="banner warn">' + escapeText(c.share_warning) + "</div>");
     if (c && c.goal && (c.goal.active || c.goal.status)) {
       const g = c.goal;
@@ -142,10 +145,16 @@
     for (const m of msgs) {
       parts.push(renderMsg(m));
     }
-    if (c.run_phase === "running" && c.live_assistant) {
+    if (c.run_phase === "running" && (c.live_assistant_html || c.live_assistant)) {
+      let liveBody;
+      if (c.live_assistant_html) {
+        liveBody = '<div class="body rich">' + sanitizeHTML(c.live_assistant_html) + "</div>";
+      } else {
+        liveBody = '<div class="body">' + escapeText(c.live_assistant || "") + "</div>";
+      }
       parts.push(
-        '<article class="msg assistant live"><div class="role">执行者（进行中）</div><div class="body">' +
-          escapeText(c.live_assistant) + "</div></article>"
+        '<article class="msg assistant live"><div class="role">执行者（进行中）</div>' +
+          liveBody + "</article>"
       );
     }
     els.transcript.innerHTML = parts.join("") || '<p class="muted">还没有消息。在下方输入，或使用 /goal 启动验收循环。</p>';
@@ -208,14 +217,28 @@
     renderList();
   }
 
+  function rememberConv(id) {
+    try {
+      if (id) localStorage.setItem(LAST_CONV_KEY, id);
+      else localStorage.removeItem(LAST_CONV_KEY);
+    } catch (_) {}
+  }
+
+  function lastRememberedConv() {
+    try { return localStorage.getItem(LAST_CONV_KEY) || ""; }
+    catch (_) { return ""; }
+  }
+
   async function selectConv(id, { quiet } = {}) {
     if (!id) return;
     const c = await api("/api/conversations/" + encodeURIComponent(id));
     state.current = c;
+    state.pollError = "";
     const i = state.conversations.findIndex((x) => x.id === id);
     if (i >= 0) state.conversations[i] = c;
     else state.conversations.unshift(c);
     history.replaceState(null, "", withToken("#" + id));
+    rememberConv(id);
     renderList();
     renderChat();
     setPolling(c.run_phase === "running");
@@ -236,7 +259,11 @@
     }
     if (on && state.current) {
       state.poll = setInterval(() => {
-        if (state.current) selectConv(state.current.id, { quiet: true }).catch(() => {});
+        if (!state.current) return;
+        selectConv(state.current.id, { quiet: true }).catch((err) => {
+          state.pollError = "轮询失败：" + (err && err.message ? err.message : "网络错误") + "。将自动重试。";
+          renderBanners(state.current);
+        });
       }, 1500);
     }
   }
@@ -435,7 +462,11 @@
         if (state.current && state.current.id === id) {
           state.current = null;
           setPolling(false);
+          rememberConv("");
+          history.replaceState(null, "", withToken(""));
           renderChat();
+        } else if (lastRememberedConv() === id) {
+          rememberConv("");
         }
         renderList();
       } catch (err) {
@@ -491,10 +522,22 @@
     m.addEventListener("click", (e) => { if (e.target === m) m.hidden = true; });
   });
 
-  loadAll().then(() => {
-    const id = location.hash.replace(/^#/, "");
-    if (id) return selectConv(id, { quiet: true });
-  }).catch((err) => {
+  async function restoreSession() {
+    const fromHash = location.hash.replace(/^#/, "");
+    const candidate = fromHash || lastRememberedConv();
+    if (!candidate) return;
+    try {
+      await selectConv(candidate, { quiet: true });
+    } catch (err) {
+      if (fromHash || lastRememberedConv() === candidate) {
+        rememberConv("");
+        history.replaceState(null, "", withToken(""));
+      }
+      // Deleted or missing conversation: stay on empty state.
+    }
+  }
+
+  loadAll().then(() => restoreSession()).catch((err) => {
     els.transcript.innerHTML = '<div class="empty"><h2>无法连接本地服务</h2><p>' + escapeText(err.message) + "</p></div>";
   });
 })();

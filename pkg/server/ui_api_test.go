@@ -230,6 +230,11 @@ func TestUISanitizerContractInAppJS(t *testing.T) {
 		"https?:|mailto:",
 		"data:image",
 		"!ALLOWED[tag]",
+		"divvy.last_conversation",
+		"live_assistant_html",
+		"轮询失败",
+		"restoreSession",
+		"sanitizeHTML(c.live_assistant_html)",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("sanitizer contract missing %q", want)

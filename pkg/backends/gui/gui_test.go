@@ -21,6 +21,10 @@ type fakeAuto struct {
 	avail      error
 	restoreErr error
 	restored   int
+	clicks     []string
+	edits      []string
+	clickOK    map[string]bool
+	editOK     map[string]bool
 }
 
 func (f *fakeAuto) Available(context.Context) error { return f.avail }
@@ -76,6 +80,37 @@ func (f *fakeAuto) Restore(_ context.Context, hwnd int64) error {
 		}
 	}
 	return nil
+}
+
+func (f *fakeAuto) ClickName(_ context.Context, _ int64, namePattern string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clicks = append(f.clicks, namePattern)
+	if f.clickOK == nil {
+		return true, nil
+	}
+	if ok, exists := f.clickOK[namePattern]; exists {
+		return ok, nil
+	}
+	for pat, ok := range f.clickOK {
+		if strings.Contains(namePattern, strings.Trim(pat, "^$")) || strings.Contains(pat, namePattern) {
+			return ok, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeAuto) SetEdit(_ context.Context, _ int64, namePattern, value string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.edits = append(f.edits, namePattern+"="+value)
+	if f.editOK == nil {
+		return true, nil
+	}
+	if ok, exists := f.editOK[namePattern]; exists {
+		return ok, nil
+	}
+	return false, nil
 }
 
 func (f *fakeAuto) setSnaps(snaps ...Snapshot) {

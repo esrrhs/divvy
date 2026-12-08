@@ -395,3 +395,35 @@ func TestRunTurnQuotaFromNativeDialogChrome(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRunTurnLiveHTMLOnDelta(t *testing.T) {
+	sf := &fakeSurface{
+		fresh: true,
+		obs:   []Observation{{}, {Reply: "hello"}},
+		rich:  "<p><em>hello</em></p>",
+	}
+	p := runnerProfile()
+	p.Timing.PollMillis = 5
+	p.Timing.MinWaitSeconds = 0
+	p.Timing.SettleSeconds = 0
+	var updates []Update
+	reply, err := RunTurn(context.Background(), p, quotaMatcher(t), sf, Request{Prompt: "hi"}, func(u Update) {
+		updates = append(updates, u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.HTML == "" {
+		t.Fatal("expected final HTML")
+	}
+	found := false
+	for _, u := range updates {
+		if u.Kind == UpdateDelta && strings.Contains(u.HTML, "hello") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected live HTML on delta, updates=%+v", updates)
+	}
+}

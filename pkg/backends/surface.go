@@ -233,7 +233,16 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 				best = obs.Reply
 				lastChange = time.Now()
 				if onUpdate != nil {
-					onUpdate(Update{Kind: UpdateDelta, Text: capReply(p, best)})
+					u := Update{Kind: UpdateDelta, Text: capReply(p, best)}
+					if rr, ok := s.(RichRenderer); ok {
+						hctx, hcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+						html, herr := rr.RichHTML(hctx)
+						hcancel()
+						if herr == nil {
+							u.HTML = capHTML(html)
+						}
+					}
+					onUpdate(u)
 				}
 			}
 		}

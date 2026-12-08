@@ -4,12 +4,12 @@ package cdp
 
 import (
 	"context"
-	"errors"
+
+	"github.com/esrrhs/divvy/pkg/backends"
 )
 
-// errFolderPickerUnsupported is the platform capability error returned on non-Windows systems.
-var errFolderPickerUnsupported = errors.New("自动选择文件夹仅支持 Windows")
+var errFolderPickerUnsupported = backends.ErrFolderPickerUnsupported
 
-func pickNativeFolder(context.Context, string) error {
-	return errFolderPickerUnsupported
+func pickNativeFolder(ctx context.Context, workdir string) error {
+	return backends.PickNativeFolder(ctx, workdir)
 }

@@ -39,3 +39,11 @@ func (a *unsupportedAutomation) Submit(context.Context, int64, backends.InputPro
 func (a *unsupportedAutomation) Restore(context.Context, int64) error {
 	return fmt.Errorf("%w: not supported on this platform", backends.ErrUnavailable)
 }
+
+func (a *unsupportedAutomation) ClickName(context.Context, int64, string) (bool, error) {
+	return false, fmt.Errorf("%w: not supported on this platform", backends.ErrUnavailable)
+}
+
+func (a *unsupportedAutomation) SetEdit(context.Context, int64, string, string) (bool, error) {
+	return false, fmt.Errorf("%w: not supported on this platform", backends.ErrUnavailable)
+}

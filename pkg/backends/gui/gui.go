@@ -107,6 +107,11 @@ type automation interface {
 	Submit(ctx context.Context, hwnd int64, in backends.InputProfile) (bool, error)
 	// Restore brings a minimized window back when the session is interactive.
 	Restore(ctx context.Context, hwnd int64) error
+	// ClickName invokes a visible control whose Name matches namePattern.
+	ClickName(ctx context.Context, hwnd int64, namePattern string) (bool, error)
+	// SetEdit writes value into the first editable control matching namePattern
+	// (AutomationId or Name). Empty namePattern targets the focused/first edit.
+	SetEdit(ctx context.Context, hwnd int64, namePattern, value string) (bool, error)
 }
 
 // Driver implements backends.Driver for one GUI app.
@@ -120,9 +125,11 @@ type Driver struct {
 
 	turnMu sync.Mutex
 
-	stateMu   sync.Mutex
-	threadKey string
-	lastConv  string
+	stateMu       sync.Mutex
+	threadKey     string
+	lastConv      string
+	sessionConv   string
+	sessionWindow string
 }
 
 // New builds a driver for a profile. The platform layer is selected at build

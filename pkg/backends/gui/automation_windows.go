@@ -224,3 +224,59 @@ func (a *psAutomation) Submit(ctx context.Context, hwnd int64, in backends.Input
 func (a *psAutomation) Restore(_ context.Context, hwnd int64) error {
 	return backends.EnsureWindowAccessible(hwnd)
 }
+
+func (a *psAutomation) ClickName(ctx context.Context, hwnd int64, namePattern string) (bool, error) {
+	out, err := a.run(ctx, "click-name",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-NameRegex", namePattern)
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse click-name result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (a *psAutomation) SetEdit(ctx context.Context, hwnd int64, namePattern, value string) (bool, error) {
+	f, err := os.CreateTemp("", "divvy-edit-*.txt")
+	if err != nil {
+		return false, err
+	}
+	name := f.Name()
+	if _, err := f.WriteString(value); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return false, err
+	}
+	defer os.Remove(name)
+	out, err := a.run(ctx, "set-edit",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-NameRegex", namePattern,
+		"-TextFile", name)
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse set-edit result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return false, nil
+	}
+	return true, nil
+}

@@ -98,7 +98,7 @@ func (s *Scripted) Turn(ctx context.Context, req Request, onUpdate func(Update))
 		return Reply{}, turn.Err
 	}
 	if onUpdate != nil && turn.Reply != "" {
-		onUpdate(Update{Kind: UpdateDelta, Text: turn.Reply})
+		onUpdate(Update{Kind: UpdateDelta, Text: turn.Reply, HTML: turn.HTML})
 	}
 	return Reply{Text: turn.Reply, HTML: turn.HTML, Backend: s.name, FreshThread: turn.Fresh}, nil
 }

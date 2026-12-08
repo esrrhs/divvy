@@ -142,7 +142,7 @@ server、Web UI、切换/额度逻辑都不用改。
 
 每个新会话第一次交给某个底层应用时，divvy 会先在该应用里建立干净任务，再设置工作区和完全访问权限，然后才输入本轮请求。同一会话后续轮次复用该任务；切换到别的应用/会话时重新准备。权限每一项都会复查，发现被改回非完全访问会自动改回。
 
-profile 里通过 `setup` 配置（前三项支持 CSS 选择器，其余是可见文本正则）：
+CDP 应用在 `cdp.setup` 里配置（按钮字段可以是 CSS 选择器，其余是可见文本正则）；GUI/Qoder 在顶层 `setup` 里配置，字段一律按 UIA 控件名正则匹配：
 
 | 字段 | 含义 |
 |---|---|
@@ -156,7 +156,7 @@ profile 里通过 `setup` 配置（前三项支持 CSS 选择器，其余是可�
 
 原生文件夹选择由 `folder_pick.ps1` 通过 Win32 消息完成：找到系统目录框里的路径 Edit → `WM_SETTEXT` 写入工作目录 → 点击“选择文件夹”，不使用键盘/剪贴板，因此中文输入法不会劫持输入。已验证 DuMate / MiniMax / Trae / WorkBuddy 能从零创建/切换工作区并完成一轮对话。
 
-WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调用页面里的 Slate editor 插入文本，绕过输入法、隐藏窗口和合成事件限制。已真机验证新任务/工作区/完全访问和对话回复。Qoder 走 GUI 驱动，工作区/权限预置尚未接入。
+WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调用页面里的 Slate editor 插入文本，绕过输入法、隐藏窗口和合成事件限制。已真机验证新任务/工作区/完全访问和对话回复。Qoder 走 GUI/UIA 驱动：profile 顶层 `setup` 用控件名正则做对等预置（新对话、打开文件夹、完全访问/始终允许）；失败策略与 CDP 一致——工作区失败只记 warning，权限失败仍是硬错误。默认正则按常见 Qoder CN 文案配置，真机控件名不同时用 `backends.json` 覆盖；本仓库的 GUI setup 测试用假 UIA 对象覆盖，未在真实桌面验证。
 
 ## 内置应用
 
@@ -251,7 +251,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 额度切换没触发 | 原生对话框现在会随主窗口一起扫描（标题/正文/按钮进入额度 chrome）。若仍漏检，把对话框标题或按钮文字加进 `quota.patterns` |
 | 每轮都被判定额度用尽 | 应用里有常驻的“升级套餐”按钮；把它从 `quota.patterns` 去掉，改成只匹配弹窗文案 |
 | WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：内置 profile 会自动重启；若关掉了 `restart_if_running`，手动退出 WorkBuddy 后再发消息 |
-| 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` 看具体哪一步 |
+| 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` / `gui setup` 看具体哪一步 |
 | Qoder 报“could not bring the window to the foreground” | divvy 现在先 `ShowWindow` + `SwitchToThisWindow` 再 `SetForegroundWindow`；仍失败时先点一下 Qoder 窗口再重试 |
 | CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |
 | 打开的是任务列表/空白页 | 应用先显示列表；配置 `cdp.new_chat_button`（内置 Trae 已配） |

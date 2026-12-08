@@ -219,6 +219,15 @@ func DefaultProfiles() []Profile {
 				`%PROGRAMFILES%\Qoder\Qoder.exe`,
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
+			// GUI setup uses UIA name regexes. Defaults are best-effort for
+			// Qoder CN; override in backends.json after probing the real tree.
+			Setup: &SetupProfile{
+				NewTaskText:          `^(新对话|新建对话|New Chat)$`,
+				WorkspaceButtonText:  `^(打开文件夹|Open Folder|打开工作区|选择文件夹)$`,
+				WorkspaceOption:      `^(打开文件夹|Open Folder|添加文件夹|Add Folder)$`,
+				PermissionButtonText: `^(权限|自动运行|Auto-?run|Agent 权限)$`,
+				PermissionFull:       `^(完全访问|始终允许|Always Allow|Always)$`,
+			},
 		},
 		{
 			Name:         "workbuddy",

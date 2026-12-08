@@ -59,6 +59,10 @@ type Profile struct {
 	// the app is still generating, so the driver keeps waiting even after
 	// the text has been stable for the settle window.
 	BusyPatterns []string `json:"busy_patterns,omitempty"`
+	// Setup configures GUI-driver session prep (new task / workspace /
+	// full-access). CDP apps keep setup under CDP.Setup; text fields here
+	// are UIA name regular expressions, not CSS selectors.
+	Setup *SetupProfile `json:"setup,omitempty"`
 
 	Input  InputProfile  `json:"input"`
 	Output OutputProfile `json:"output"`
@@ -116,8 +120,9 @@ type CDPProfile struct {
 }
 
 // SetupProfile describes how to start a clean app task for a conversation
-// and put it in the right folder with full access. Text fields are regular
-// expressions matched against visible controls.
+// and put it in the right folder with full access. For CDP apps, button
+// fields may be CSS selectors; for GUI/UIA apps, text fields are regular
+// expressions matched against visible control names.
 type SetupProfile struct {
 	NewTaskButton        string `json:"new_task_button,omitempty"`
 	NewTaskText          string `json:"new_task_text,omitempty"`

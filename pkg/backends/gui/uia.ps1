@@ -561,6 +561,140 @@ function Invoke-Submit {
   Write-Result ([pscustomobject]@{ ok = $true; invoked = $false })
 }
 
+function Find-NamedControl($root, [string]$pattern) {
+  if ([string]::IsNullOrWhiteSpace($pattern)) { return $null }
+  $stack = New-Object System.Collections.Stack
+  [void]$stack.Push($root)
+  $count = 0
+  $buttonTypes = @(
+    [System.Windows.Automation.ControlType]::Button,
+    [System.Windows.Automation.ControlType]::MenuItem,
+    [System.Windows.Automation.ControlType]::Hyperlink,
+    [System.Windows.Automation.ControlType]::ListItem,
+    [System.Windows.Automation.ControlType]::TreeItem,
+    [System.Windows.Automation.ControlType]::TabItem,
+    [System.Windows.Automation.ControlType]::SplitButton
+  )
+  while ($stack.Count -gt 0 -and $count -lt $MaxNodes) {
+    $el = $stack.Pop()
+    $count++
+    try {
+      $cur = $el.Current
+      $nm = [string]$cur.Name
+      $aid = [string]$cur.AutomationId
+      $match = $false
+      if (-not [string]::IsNullOrWhiteSpace($nm) -and $nm -match $pattern) { $match = $true }
+      elseif (-not [string]::IsNullOrWhiteSpace($aid) -and $aid -match $pattern) { $match = $true }
+      if ($match -and $cur.IsEnabled) {
+        if ($buttonTypes -contains $cur.ControlType) { return $el }
+        # Some Chromium shells expose clickable Text/Custom nodes.
+        try {
+          $null = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+          return $el
+        } catch { }
+      }
+      $kids = Get-Children $el
+      for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+        [void]$stack.Push($kids[$i])
+      }
+    } catch { }
+  }
+  return $null
+}
+
+function Invoke-ClickName {
+  $root = Get-Root
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
+  $el = Find-NamedControl $root $NameRegex
+  if ($null -eq $el) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no control matched name regex' })
+    return
+  }
+  try {
+    $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $ip.Invoke()
+    Write-Result ([pscustomobject]@{ ok = $true; name = [string]$el.Current.Name })
+    return
+  } catch { }
+  try {
+    $rect = $el.Current.BoundingRectangle
+    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $x = [int]($rect.X + $rect.Width / 2)
+      $y = [int]($rect.Y + $rect.Height / 2)
+      [void][DivvyNative]::SetCursorPos($x, $y)
+      [DivvyNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 60
+      [DivvyNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      Write-Result ([pscustomobject]@{ ok = $true; name = [string]$el.Current.Name; clicked = $true })
+      return
+    }
+  } catch { }
+  Write-Result ([pscustomobject]@{ ok = $false; reason = 'matched control is not invokable' })
+}
+
+function Find-NamedEdit($root, [string]$pattern) {
+  $stack = New-Object System.Collections.Stack
+  [void]$stack.Push($root)
+  $count = 0
+  while ($stack.Count -gt 0 -and $count -lt $MaxNodes) {
+    $el = $stack.Pop()
+    $count++
+    try {
+      $cur = $el.Current
+      $ct = $cur.ControlType
+      $isEdit = ($ct -eq [System.Windows.Automation.ControlType]::Edit) -or ($ct -eq [System.Windows.Automation.ControlType]::Document)
+      if ($isEdit -and $cur.IsEnabled) {
+        $nm = [string]$cur.Name
+        $aid = [string]$cur.AutomationId
+        $match = [string]::IsNullOrWhiteSpace($pattern)
+        if (-not $match) {
+          if (-not [string]::IsNullOrWhiteSpace($nm) -and $nm -match $pattern) { $match = $true }
+          elseif (-not [string]::IsNullOrWhiteSpace($aid) -and $aid -match $pattern) { $match = $true }
+        }
+        if ($match) { return $el }
+      }
+      $kids = Get-Children $el
+      for ($i = $kids.Count - 1; $i -ge 0; $i--) {
+        [void]$stack.Push($kids[$i])
+      }
+    } catch { }
+  }
+  return $null
+}
+
+function Invoke-SetEdit {
+  $root = Get-Root
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
+  if ([string]::IsNullOrWhiteSpace($TextFile) -or -not (Test-Path -LiteralPath $TextFile)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'missing text file' })
+    return
+  }
+  $value = [System.IO.File]::ReadAllText($TextFile)
+  $el = Find-NamedEdit $root $NameRegex
+  if ($null -eq $el) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'no edit control matched' })
+    return
+  }
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($vp.Current.IsReadOnly) {
+      Write-Result ([pscustomobject]@{ ok = $false; reason = 'edit is read-only' })
+      return
+    }
+    $vp.SetValue($value)
+    Write-Result ([pscustomobject]@{ ok = $true; name = [string]$el.Current.Name })
+    return
+  } catch {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'ValuePattern unavailable' })
+  }
+}
+
 function Invoke-Probe {
   $root = Get-Root
   $inputEl = Find-Input $root
@@ -597,6 +731,8 @@ try {
     'type' { Invoke-Type }
     'submit' { Invoke-Submit }
     'probe' { Invoke-Probe }
+    'click-name' { Invoke-ClickName }
+    'set-edit' { Invoke-SetEdit }
     default { throw "unknown action: $Action" }
   }
 } catch {

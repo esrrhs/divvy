@@ -47,6 +47,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .banner.warn { background: #2b2111; color: #e3b341; }
 .banner.info { background: #111d2e; color: var(--accent); }
 .banner.goal { background: #122117; color: #56d364; }
+.banner.error { background: #2a1215; color: #ff7b72; }
 .transcript { flex: 1; overflow: auto; padding: 16px 18px 24px; }
 .empty { max-width: 520px; margin: 12vh auto; text-align: center; color: var(--muted); }
 .empty h2 { color: var(--title); font-weight: 600; }

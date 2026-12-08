@@ -39,20 +39,19 @@ func (s *guiSurface) Open(ctx context.Context) error {
 	return nil
 }
 
-func (s *guiSurface) Setup(_ context.Context, req backends.Request) error {
-	if strings.TrimSpace(req.ConversationID) == "" {
-		return nil
+func (s *guiSurface) Setup(ctx context.Context, req backends.Request) error {
+	if strings.TrimSpace(req.ConversationID) != "" {
+		s.driver.stateMu.Lock()
+		if s.driver.lastConv != "" && s.driver.lastConv != req.ConversationID {
+			// Same window, different divvy conversation: treat the thread as
+			// fresh so RunTurn prepends the handoff instead of silently
+			// continuing the previous in-app transcript.
+			s.driver.threadKey = ""
+		}
+		s.driver.lastConv = req.ConversationID
+		s.driver.stateMu.Unlock()
 	}
-	s.driver.stateMu.Lock()
-	defer s.driver.stateMu.Unlock()
-	if s.driver.lastConv != "" && s.driver.lastConv != req.ConversationID {
-		// Same window, different divvy conversation: treat the thread as
-		// fresh so RunTurn prepends the handoff instead of silently
-		// continuing the previous in-app transcript.
-		s.driver.threadKey = ""
-	}
-	s.driver.lastConv = req.ConversationID
-	return nil
+	return s.runSetup(ctx, req)
 }
 
 func (s *guiSurface) Begin(ctx context.Context) (bool, backends.Observation, error) {

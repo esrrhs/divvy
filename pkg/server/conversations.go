@@ -11,12 +11,13 @@ import (
 // state while a turn is running.
 type conversationView struct {
 	Conversation
-	ContextNote   string `json:"context_note"`
-	ShareWarning  string `json:"share_warning,omitempty"`
-	RunPhase      string `json:"run_phase,omitempty"`
-	BackendActive bool   `json:"backend_active,omitempty"`
-	BackendStage  string `json:"backend_stage,omitempty"`
-	LiveAssistant string `json:"live_assistant,omitempty"`
+	ContextNote       string `json:"context_note"`
+	ShareWarning      string `json:"share_warning,omitempty"`
+	RunPhase          string `json:"run_phase,omitempty"`
+	BackendActive     bool   `json:"backend_active,omitempty"`
+	BackendStage      string `json:"backend_stage,omitempty"`
+	LiveAssistant     string `json:"live_assistant,omitempty"`
+	LiveAssistantHTML string `json:"live_assistant_html,omitempty"`
 }
 
 type createConversationRequest struct {
@@ -210,11 +211,12 @@ func (s *Server) viewConversation(c *Conversation) conversationView {
 		ShareWarning: s.shareWarningFor(c),
 	}
 	if run := s.backendRun(c.ID); run != nil {
-		stage, live := run.snapshotState()
+		stage, live, liveHTML := run.snapshotState()
 		v.RunPhase = "running"
 		v.BackendActive = true
 		v.BackendStage = stage
 		v.LiveAssistant = live
+		v.LiveAssistantHTML = liveHTML
 	}
 	return v
 }

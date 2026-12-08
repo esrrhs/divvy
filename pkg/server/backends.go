@@ -78,9 +78,10 @@ type backendRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu    sync.Mutex
-	stage string
-	live  string
+	mu       sync.Mutex
+	stage    string
+	live     string
+	liveHTML string
 }
 
 func (r *backendRun) apply(u agent.Update) {
@@ -96,13 +97,19 @@ func (r *backendRun) apply(u agent.Update) {
 			text = text[len(text)-maxLive:]
 		}
 		r.live = text
+		html := strings.TrimSpace(u.HTML)
+		const maxLiveHTML = 2 << 20
+		if len(html) > maxLiveHTML {
+			html = ""
+		}
+		r.liveHTML = html
 	}
 }
 
-func (r *backendRun) snapshotState() (stage, live string) {
+func (r *backendRun) snapshotState() (stage, live, liveHTML string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stage, r.live
+	return r.stage, r.live, r.liveHTML
 }
 
 func backendName(c *Conversation) string {
