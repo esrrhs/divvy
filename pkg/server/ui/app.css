@@ -38,7 +38,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .conv-item .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
 .conv-item .del { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 4px; }
 .conv-item .del:hover { color: var(--danger); background: #2d1517; }
-.sidebar-foot { border-top: 1px solid var(--border); }
+.sidebar-foot { border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .main { display: flex; flex-direction: column; min-width: 0; }
 .main-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; border-bottom: 1px solid var(--border); }
 .head-right { display: flex; gap: 10px; align-items: center; }
@@ -98,6 +98,15 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .browse-entries { max-height: 200px; overflow: auto; margin: 8px 0; }
 .browse-entries button { display: block; width: 100%; text-align: left; background: transparent; border: 0; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .browse-entries button:hover { background: var(--panel-2); }
+.checkin-opt { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13px; color: var(--text); }
+.checkin-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; margin: 10px 0; }
+.checkin-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 13px; }
+.checkin-row.disabled { opacity: .55; }
+.checkin-row .name { color: var(--title); min-width: 96px; }
+.checkin-row .state { margin-left: auto; text-align: right; font-size: 12px; color: var(--muted); word-break: break-word; }
+.checkin-row.status-ok .state { color: var(--ok); }
+.checkin-row.status-failed .state { color: var(--danger); }
+.checkin-row.status-running .state { color: var(--warn); }
 @media (max-width: 800px) {
   #app { grid-template-columns: 1fr; }
   .sidebar { display: none; }

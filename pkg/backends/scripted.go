@@ -30,6 +30,10 @@ type Scripted struct {
 	next        int
 	unavailable error
 	requests    []Request
+
+	checkins     []CheckinRequest
+	checkinErr   error
+	checkinReply CheckinResult
 }
 
 // NewScripted builds a scripted driver; when the script runs out it answers
@@ -55,6 +59,41 @@ func (s *Scripted) Requests() []Request {
 	out := make([]Request, len(s.requests))
 	copy(out, s.requests)
 	return out
+}
+
+// SetCheckin scripts the check-in outcome (nil error + empty result means a
+// successful launch-and-close run).
+func (s *Scripted) SetCheckin(err error, res CheckinResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkinErr = err
+	s.checkinReply = res
+}
+
+// Checkins returns every check-in call received, in order.
+func (s *Scripted) Checkins() []CheckinRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]CheckinRequest, len(s.checkins))
+	copy(out, s.checkins)
+	return out
+}
+
+// Checkin implements Checkiner so tests can drive the one-click check-in
+// flow without a desktop.
+func (s *Scripted) Checkin(_ context.Context, req CheckinRequest) (CheckinResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkins = append(s.checkins, req)
+	if s.checkinErr != nil {
+		return CheckinResult{}, s.checkinErr
+	}
+	res := s.checkinReply
+	if !res.Already && !res.Launched && !res.Clicked && res.Note == "" {
+		res.Launched = true
+		res.Note = "scripted checkin"
+	}
+	return res, nil
 }
 
 // Available implements Driver.

@@ -14,6 +14,8 @@
     query: "",
     atBottom: true,
     copiedId: "",
+    checkinPoll: null,
+    checkinResultShown: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -36,6 +38,12 @@
     modalNew: $("modal-new"),
     modalSettings: $("modal-settings"),
     modalRename: $("modal-rename"),
+    modalCheckin: $("modal-checkin"),
+    checkinList: $("checkin-list"),
+    checkinSummary: $("checkin-summary"),
+    checkinError: $("checkin-error"),
+    checkinStart: $("btn-checkin-start"),
+    checkinCloseRunning: $("checkin-close-running"),
     renameTitle: $("rename-title"),
     renameError: $("rename-error"),
     newTitle: $("new-title"),
@@ -398,6 +406,148 @@
     }
   }
 
+  const CHECKIN_LABELS = {
+    pending: "待签到",
+    running: "进行中…",
+    ok: "已签到",
+    skipped: "跳过",
+    failed: "失败",
+  };
+
+  function checkinCandidates() {
+    return state.backends.filter((b) => b.checkin);
+  }
+
+  function renderCheckinPicker() {
+    const cands = checkinCandidates();
+    state.checkinResultShown = false;
+    els.checkinSummary.textContent = "";
+    if (!cands.length) {
+      els.checkinList.innerHTML = '<p class="muted">当前没有支持自动签到的执行者。</p>';
+      els.checkinStart.disabled = true;
+      return;
+    }
+    els.checkinStart.disabled = !cands.some((b) => b.available);
+    els.checkinList.innerHTML = cands
+      .map((b) => {
+        const note = b.available ? "" : (b.reason || "不可用");
+        return (
+          '<label class="checkin-row' + (b.available ? "" : " disabled") + '">' +
+          '<input type="checkbox" value="' + escapeAttr(b.name) + '"' +
+          (b.available ? " checked" : " disabled") + ">" +
+          '<span class="name">' + escapeText(b.name) + "</span>" +
+          '<span class="state">' + escapeText(note) + "</span>" +
+          "</label>"
+        );
+      })
+      .join("");
+  }
+
+  function renderCheckinJob(job) {
+    const items = (job && job.items) || [];
+    if (!items.length) {
+      els.checkinSummary.textContent = "还没有签到记录。";
+      return;
+    }
+    state.checkinResultShown = true;
+    els.checkinList.innerHTML = items
+      .map((it) => {
+        const label = CHECKIN_LABELS[it.status] || it.status;
+        const msg = it.message && it.status !== "running" ? " · " + it.message : "";
+        return (
+          '<div class="checkin-row status-' + escapeAttr(it.status) + '">' +
+          '<span class="name">' + escapeText(it.backend) + "</span>" +
+          '<span class="state">' + escapeText(label + msg) + "</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+    const done = items.filter((it) => it.status === "ok").length;
+    const skipped = items.filter((it) => it.status === "skipped").length;
+    const failed = items.filter((it) => it.status === "failed").length;
+    els.checkinSummary.textContent = job.running
+      ? "正在顺序签到…已完成 " + done + "/" + items.length
+      : "本次签到结束：成功 " + done + "，跳过 " + skipped + "，失败 " + failed;
+    els.checkinStart.disabled = job.running;
+    els.checkinStart.textContent = job.running ? "签到中…" : "再签一次";
+  }
+
+  function pollCheckin() {
+    if (state.checkinPoll) {
+      clearInterval(state.checkinPoll);
+      state.checkinPoll = null;
+    }
+    state.checkinPoll = setInterval(async () => {
+      try {
+        const job = await api("/api/checkin");
+        renderCheckinJob(job);
+        if (!job.running) {
+          clearInterval(state.checkinPoll);
+          state.checkinPoll = null;
+        }
+      } catch (err) {
+        clearInterval(state.checkinPoll);
+        state.checkinPoll = null;
+        els.checkinError.textContent = err.message;
+        els.checkinError.hidden = false;
+        els.checkinStart.disabled = false;
+      }
+    }, 1200);
+  }
+
+  async function openCheckin() {
+    els.checkinError.hidden = true;
+    els.checkinStart.textContent = "开始签到";
+    els.checkinStart.disabled = false;
+    els.modalCheckin.hidden = false;
+    try {
+      const job = await api("/api/checkin");
+      if (job && job.running) {
+        renderCheckinJob(job);
+        pollCheckin();
+        return;
+      }
+      if (job && job.items && job.items.length) {
+        renderCheckinJob(job);
+        return;
+      }
+    } catch (_) { /* fall through to the picker */ }
+    renderCheckinPicker();
+  }
+
+  async function startCheckin() {
+    // The button doubles as "back to the picker" after a finished run.
+    if (state.checkinResultShown) {
+      renderCheckinPicker();
+      els.checkinStart.textContent = "开始签到";
+      return;
+    }
+    els.checkinError.hidden = true;
+    const picked = [...els.checkinList.querySelectorAll('input[type="checkbox"]:checked')]
+      .map((el) => el.value);
+    if (!picked.length) {
+      els.checkinError.textContent = "请至少选择一个 Agent";
+      els.checkinError.hidden = false;
+      return;
+    }
+    els.checkinStart.disabled = true;
+    try {
+      const job = await api("/api/checkin", {
+        method: "POST",
+        body: JSON.stringify({
+          backends: picked,
+          close_running: els.checkinCloseRunning ? els.checkinCloseRunning.checked : true,
+        }),
+      });
+      renderCheckinJob(job);
+      pollCheckin();
+    } catch (err) {
+      els.checkinError.textContent = err.message;
+      els.checkinError.hidden = false;
+      els.checkinStart.disabled = false;
+    }
+  }
+
   async function browse(path) {
     const q = path ? "?path=" + encodeURIComponent(path) : "";
     const data = await api("/api/browse" + q);
@@ -541,6 +691,14 @@
     els.goalMax.value = state.settings.goal_max_rounds || 30;
     els.modalSettings.hidden = false;
   });
+  $("btn-checkin").addEventListener("click", () => {
+    openCheckin().catch((err) => {
+      els.checkinError.textContent = err.message;
+      els.checkinError.hidden = false;
+    });
+  });
+  $("btn-checkin-close").addEventListener("click", () => { els.modalCheckin.hidden = true; });
+  els.checkinStart.addEventListener("click", startCheckin);
   $("btn-settings-cancel").addEventListener("click", closeSettings);
   $("btn-settings-save").addEventListener("click", async () => {
     const n = Number(els.goalMax.value);
@@ -621,7 +779,7 @@
     }
   });
 
-  [els.modalNew, els.modalSettings, els.modalRename].forEach((m) => {
+  [els.modalNew, els.modalSettings, els.modalRename, els.modalCheckin].forEach((m) => {
     m.addEventListener("click", (e) => { if (e.target === m) m.hidden = true; });
   });
 
@@ -688,12 +846,13 @@
       els.modalNew.hidden = true;
       els.modalSettings.hidden = true;
       els.modalRename.hidden = true;
+      els.modalCheckin.hidden = true;
       els.browser.hidden = true;
       return;
     }
     // Ctrl/Meta+Enter sends from anywhere in the composer including modals.
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      if (!els.modalNew.hidden || !els.modalSettings.hidden || !els.modalRename.hidden) return;
+      if (!els.modalNew.hidden || !els.modalSettings.hidden || !els.modalRename.hidden || !els.modalCheckin.hidden) return;
       if (!els.composer.hidden) {
         e.preventDefault();
         sendMessage(els.text.value.trim());

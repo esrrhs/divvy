@@ -42,6 +42,7 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		`id="app"`, `id="conv-list"`, `id="composer"`, `id="backend-select"`,
 		`id="btn-abort"`, `id="btn-settings"`, `id="goal-max"`, `id="btn-browse"`,
 		`id="conv-search"`, `id="btn-rename"`, `id="btn-export"`, `id="modal-rename"`,
+		`id="btn-checkin"`, `id="modal-checkin"`, `id="checkin-list"`,
 		`/app.css`, `/app.js`, "新对话",
 	} {
 		if !strings.Contains(html, needle) {
@@ -71,6 +72,7 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		`name.startsWith("on")`, "https?:|mailto:", "rel", "noopener noreferrer",
 		"data:image\\/(?:png|jpe?g|gif|webp|bmp);base64,", "state.atBottom",
 		"data-copy", "navigator.clipboard", "conv-search",
+		"/api/checkin", "btn-checkin-start", "checkin-list",
 	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("app.js missing %q", needle)

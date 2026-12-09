@@ -1,6 +1,6 @@
 //go:build windows
 
-package cdp
+package backends
 
 import (
 	"encoding/csv"
@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// appRunning reports whether any configured process name is currently
+// ProcessRunning reports whether any configured process name is currently
 // running. Electron apps are single-instance on Windows, so launching them
 // again with --remote-debugging-port does not open the port when the normal
 // instance already exists.
-func appRunning(names []string) (bool, error) {
+func ProcessRunning(names []string) (bool, error) {
 	out, err := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
 	if err != nil {
 		return false, err
@@ -42,8 +42,14 @@ func appRunning(names []string) (bool, error) {
 	return false, nil
 }
 
-// stopAppProcesses terminates all matching app processes (including helpers).
-func stopAppProcesses(names []string) error {
+// StopProcesses terminates all matching app processes (including helpers).
+// It is used to close an app divvy launched for a check-in; callers must not
+// pass processes the user had already opened for their own work.
+//
+// Electron apps sometimes keep helper processes around for a few seconds
+// after the main window is gone, so the final check is retried instead of
+// reporting a failure for a process that is already exiting.
+func StopProcesses(names []string) error {
 	var failed []string
 	for _, name := range names {
 		image := strings.TrimSpace(name)
@@ -54,14 +60,20 @@ func stopAppProcesses(names []string) error {
 			image += ".exe"
 		}
 		if err := exec.Command("taskkill", "/F", "/T", "/IM", image).Run(); err != nil {
-			// taskkill returns non-zero if the image is not running; that is
-			// not a failure for this helper.
-			failed = append(failed, fmt.Sprintf("%s: %v", image, err))
+			// taskkill returns non-zero when the image is not running; that is
+			// not a failure for this helper. The retry below decides.
+			failed = append(failed, image)
 		}
 	}
-	time.Sleep(300 * time.Millisecond)
-	if running, _ := appRunning(names); running {
-		return fmt.Errorf("进程仍在运行：%s", strings.Join(failed, "; "))
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		time.Sleep(300 * time.Millisecond)
+		running, _ := ProcessRunning(names)
+		if !running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("进程仍在运行：%s", strings.Join(failed, ", "))
+		}
 	}
-	return nil
 }

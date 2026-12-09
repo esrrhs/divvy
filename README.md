@@ -18,8 +18,9 @@
 - **统一虚拟接口**：上层会话/UI 只依赖 `pkg/agent` 的 Supervisor/Executor，具体 WorkBuddy/Qoder/CDP/GUI 适配器在 `pkg/backends` 内；架构测试禁止 Server 直接 import 适配层。
 - **直接操作应用**：Windows UI Automation 找窗口/输入框/发送按钮；不调用应用 API，不需要它的 token。
 - **上层会话是事实源**：消息、工作日志、切换记录都在 divvy；切换执行者只换“谁来干”。
-- **auto 执行者**：新建/切换时可选 `auto`，divvy 按 workbuddy → trae → dumate → minimax → qoder 挑一个可用 Agent；不可用或额度用尽自动换下一个。模型不固定，由当前 Agent 的 Auto/默认设置决定。
+- **auto 执行者**：新建/切换时可选 `auto`，divvy 按 workbuddy → trae → dumate → minimax → qoder → doubao 挑一个可用 Agent；不可用或额度用尽自动换下一个。模型不固定，由当前 Agent 的 Auto/默认设置决定。
 - **额度迁移**：识别“额度/套餐用尽”后按备选链切换，并把本轮连同摘要重交给新 Agent。
+- **一键签到**：侧栏「一键签到」按顺序启动选中的 Agent，等它完成每日签到（发现签到按钮会点一下）后自动关闭；默认会把已经在运行的执行者也关闭后重新签到，不想关掉某个正在用的应用就在列表里取消勾选它。
 - **长会话也能迁**：最近 6 轮完整保留，更早轮次在 32KB 预算内从近到远压缩；同时把完整对话写到工作区 `.divvy/handoffs/`，交接说明带路径，摘要不够时新 Agent 可读全文。
 - **富回复**：WorkBuddy 等 CDP 应用会抓取整条消息的 HTML，保留标题/列表/表格；消息里的架构图等 iframe 会截图内联，divvy 侧做安全清洗后渲染。
 - **/goal 自动验收**：输入 `/goal <目标>`，divvy 每轮结束后自己调用 Agent 按固定格式验收；未通过就带原因继续，通过或到设置里的最大轮数停止，不依赖任何底层应用的内置 goal 功能。
@@ -49,7 +50,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 常用命令：`/goal <目标>` 启动自动验收循环（轮数在左下角设置里配置，默认 30，最多 200）；`/goal status` 查看；`/goal stop` 停止。
 
-启动后直接出现 divvy 桌面窗口；UI 仍由内置的 loopback 服务和一次性 token 承载，但不会拉起浏览器。先在界面里创建或选择项目目录，再在目录下建对话——目录是侧栏的组织单位，同一目录的会话归在一起。输入不存在的路径会先创建目录（父目录需存在），目录选择器里也可以直接新建文件夹。执行者选 `auto` 时，divvy 会按 workbuddy → trae → dumate → minimax → qoder 的顺序挑一个可用应用，并在它不可用/额度用尽时自动换下一个；模型不由 divvy 固定，仍用当前应用自己的 Auto/默认模型。
+启动后直接出现 divvy 桌面窗口；UI 仍由内置的 loopback 服务和一次性 token 承载，但不会拉起浏览器。先在界面里创建或选择项目目录，再在目录下建对话——目录是侧栏的组织单位，同一目录的会话归在一起。输入不存在的路径会先创建目录（父目录需存在），目录选择器里也可以直接新建文件夹。执行者选 `auto` 时，divvy 会按 workbuddy → trae → dumate → minimax → qoder → doubao 的顺序挑一个可用应用，并在它不可用/额度用尽时自动换下一个；模型不由 divvy 固定，仍用当前应用自己的 Auto/默认模型。
 
 常用参数：
 
@@ -62,7 +63,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 | `-web` | 用系统默认浏览器打开 UI（旧模式） |
 | `-webview-debug` | 打开 WebView2 调试工具（开发用） |
 | `-log-level` | 日志级别：`debug` / `info`（默认）/ `warn` / `error` |
-| `-backend` | 新对话的默认执行者（auto / qoder / workbuddy / trae / dumate / minimax / 自定义） |
+| `-backend` | 新对话的默认执行者（auto / qoder / workbuddy / trae / dumate / minimax / doubao / 自定义） |
 | `-backend-fallback` | 额度用尽时按顺序切换的执行者，逗号分隔 |
 | `-backends-config` | 覆盖内置应用描述的 JSON（默认 `<datadir>/backends.json`） |
 | `-version` | 打印版本 |
@@ -84,7 +85,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 ## 执行者配置
 
-内置 `qoder` / `workbuddy` / `trae` / `dumate` / `minimax` 是常见安装位置和窗口名的起点；找不到窗口时会按 `launch` 路径自动拉起。不同版本/汉化/企业定制可能不同，用 `<datadir>/backends.json` 覆盖：
+内置 `qoder` / `workbuddy` / `trae` / `dumate` / `minimax` / `doubao` 是常见安装位置和窗口名的起点；找不到窗口时会按 `launch` 路径自动拉起。不同版本/汉化/企业定制可能不同，用 `<datadir>/backends.json` 覆盖：
 
 ```json
 {

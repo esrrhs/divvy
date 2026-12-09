@@ -19,7 +19,7 @@ type Factory func(Profile) (Driver, error)
 
 // AutoOrder is the adapter-level selection priority. It belongs here, not in
 // the upper layer, so server/UI never hardcode concrete app names.
-var autoPriority = []string{"workbuddy", "trae", "dumate", "minimax", "qoder"}
+var autoPriority = []string{"workbuddy", "trae", "dumate", "minimax", "qoder", "doubao"}
 
 var _ agent.Supervisor = (*Registry)(nil)
 
@@ -167,9 +167,14 @@ func (r *Registry) List(ctx context.Context) []agent.Info {
 		if d, err := r.Driver(name); err != nil {
 			info.Available = false
 			info.Reason = err.Error()
-		} else if err := d.Available(ctx); err != nil {
-			info.Available = false
-			info.Reason = err.Error()
+		} else {
+			if _, ok := d.(agent.Checkiner); ok {
+				info.Checkin = true
+			}
+			if err := d.Available(ctx); err != nil {
+				info.Available = false
+				info.Reason = err.Error()
+			}
 		}
 		out = append(out, info)
 	}
@@ -354,6 +359,20 @@ func DefaultProfiles() []Profile {
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
 		},
+		{
+			// 豆包工作: Chromium shell whose page target answers only part of
+			// the DevTools protocol, so it is driven through UI Automation.
+			Name:         "doubao",
+			Kind:         "gui",
+			ProcessNames: []string{"DoubaoWork", "DoubaoWork.exe"},
+			WindowTitle:  `(?i)(豆包|doubao)`,
+			Launch: []string{
+				`%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`,
+				`%LOCALAPPDATA%\DoubaoWork\Application\app\DoubaoWork.exe`,
+			},
+			// 豆包工作的输入区是自绘的，UIA 里没有 Edit 控件，只能按坐标点击后粘贴。
+			Input: InputProfile{Strategy: "auto", ClickX: 0.62, ClickY: 0.88},
+		},
 	}
 }
 
@@ -477,6 +496,12 @@ func mergeProfile(base, over Profile) Profile {
 	}
 	if len(over.Quota.Patterns) > 0 {
 		merged.Quota = over.Quota
+	}
+	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 {
+		if strings.TrimSpace(over.Checkin.Pattern) == "" {
+			over.Checkin.Pattern = merged.Checkin.Pattern
+		}
+		merged.Checkin = over.Checkin
 	}
 	return merged.Normalize()
 }

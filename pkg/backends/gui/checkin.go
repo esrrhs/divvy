@@ -1,0 +1,141 @@
+package gui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/esrrhs/divvy/pkg/backends"
+)
+
+// Checkin opens the app, lets its daily check-in happen (clicking a visible
+// 签到/打卡 button when one is found), then closes what it launched.
+//
+// An app that is already open is normally left open: the check-in button is
+// pressed in the existing window instead, so the user's session survives.
+// With CloseRunning the existing instance is closed first and the check-in
+// runs on a fresh launch, which also works for apps whose daily reward is
+// only granted at startup.
+func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res backends.CheckinResult, err error) {
+	d.turnMu.Lock()
+	defer d.turnMu.Unlock()
+
+	restarted := false
+	if win, ok := d.findWindow(ctx); ok {
+		if !req.CloseRunning {
+			res.Already = true
+			if win.Minimized {
+				_ = d.auto.Restore(ctx, win.Hwnd)
+			}
+			res.Clicked = d.clickCheckin(ctx, win.Hwnd, req)
+			if res.Clicked {
+				res.Note = "已在运行，已点击签到"
+			} else {
+				res.Note = "已在运行，未发现签到按钮"
+			}
+			return res, nil
+		}
+		if cerr := backends.StopProcesses(d.profile.ProcessNames); cerr != nil {
+			return res, fmt.Errorf("关闭正在运行的 %s 失败：%w", d.profile.Name, cerr)
+		}
+		restarted = true
+	} else if running, _ := backends.ProcessRunning(d.profile.ProcessNames); running {
+		if !req.CloseRunning {
+			return backends.CheckinResult{Already: true, Note: "进程在运行但找不到窗口，跳过"}, nil
+		}
+		if cerr := backends.StopProcesses(d.profile.ProcessNames); cerr != nil {
+			return res, fmt.Errorf("关闭正在运行的 %s 失败：%w", d.profile.Name, cerr)
+		}
+		restarted = true
+	}
+
+	launched, lerr := d.launch()
+	if lerr != nil {
+		return res, lerr
+	}
+	if !launched {
+		return res, fmt.Errorf("%w：%s 没有可用的启动路径，请在 backends.json 配置 launch", backends.ErrUnavailable, d.profile.Name)
+	}
+	res.Launched = true
+	defer func() {
+		if cerr := backends.StopProcesses(d.profile.ProcessNames); cerr != nil && err == nil {
+			err = fmt.Errorf("关闭 %s 失败：%w", d.profile.Name, cerr)
+		}
+	}()
+
+	wait := req.Wait
+	if wait <= 0 {
+		wait = time.Duration(d.profile.Timing.LaunchWaitSeconds) * time.Second
+		if wait < 45*time.Second {
+			wait = 45 * time.Second
+		}
+	}
+	deadline := time.Now().Add(wait)
+	var win Window
+	for {
+		if w, ok := d.findWindow(ctx); ok {
+			win = w
+			break
+		}
+		if time.Now().After(deadline) {
+			return res, fmt.Errorf("%w：启动 %s 后 %s 内没有出现窗口", backends.ErrUnavailable, d.profile.Name, wait)
+		}
+		if !sleepCtx(ctx, time.Second) {
+			return res, ctx.Err()
+		}
+	}
+	if win.Minimized {
+		_ = d.auto.Restore(ctx, win.Hwnd)
+	}
+
+	if d.clickCheckin(ctx, win.Hwnd, req) {
+		res.Clicked = true
+		res.Note = "已点击签到"
+	} else {
+		res.Note = "已打开应用完成登录签到"
+	}
+	if restarted {
+		res.Note = "已关闭原实例，" + res.Note
+	}
+	hold := req.Hold
+	if hold <= 0 {
+		hold = time.Duration(d.profile.Checkin.HoldSeconds) * time.Second
+	}
+	if !sleepCtx(ctx, hold) {
+		return res, ctx.Err()
+	}
+	return res, nil
+}
+
+// clickCheckin polls for the configured check-in button for a few seconds;
+// freshly opened apps often show their home screen a moment after the frame
+// appears.
+func (d *Driver) clickCheckin(ctx context.Context, hwnd int64, req backends.CheckinRequest) bool {
+	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
+	if pattern == "" || hwnd == 0 {
+		return false
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if clicked, err := d.auto.ClickName(ctx, hwnd, pattern); err == nil && clicked {
+			if req.Log != nil {
+				req.Log.Info("checkin clicked", "profile", d.profile.Name)
+			}
+			return true
+		}
+		if !sleepCtx(ctx, 1200*time.Millisecond) {
+			return false
+		}
+	}
+	return false
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}

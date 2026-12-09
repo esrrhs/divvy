@@ -168,7 +168,7 @@ func (d *Driver) connectReal(ctx context.Context) (page, string, error) {
 		}
 		return d.dial(ctx, target)
 	}
-	running, runningErr := appRunning(d.profile.ProcessNames)
+	running, runningErr := backends.ProcessRunning(d.profile.ProcessNames)
 	if runningErr == nil && running {
 		if !d.profile.CDP.RestartIfRunning {
 			return nil, "", fmt.Errorf("%w：%s 已在运行，但没有开启调试端口 %d；请退出它让 divvy 重新启动，或在 profile 设置 restart_if_running",
@@ -177,7 +177,7 @@ func (d *Driver) connectReal(ctx context.Context) (page, string, error) {
 		if d.log != nil {
 			d.log.Info("cdp restarting running app", "profile", d.profile.Name, "port", d.profile.CDP.Port)
 		}
-		if err := stopAppProcesses(d.profile.ProcessNames); err != nil {
+		if err := backends.StopProcesses(d.profile.ProcessNames); err != nil {
 			return nil, "", fmt.Errorf("%w：关闭正在运行的 %s 失败：%v", backends.ErrUnavailable, d.profile.Name, err)
 		}
 		time.Sleep(1200 * time.Millisecond)
@@ -290,6 +290,13 @@ func (d *Driver) dial(ctx context.Context, t Target) (page, string, error) {
 }
 
 func (d *Driver) launch() (bool, error) {
+	return d.launchWith(d.profile.LaunchArgs)
+}
+
+// launchWith starts the first configured executable that exists, with the
+// given extra arguments. Check-in uses it without arguments as a fallback
+// for apps whose launcher rejects Chromium switches.
+func (d *Driver) launchWith(args []string) (bool, error) {
 	if len(d.profile.Launch) == 0 {
 		return false, nil
 	}
@@ -303,8 +310,9 @@ func (d *Driver) launch() (bool, error) {
 			tried = append(tried, path)
 			continue
 		}
-		cmd := exec.Command(path, d.profile.LaunchArgs...)
+		cmd := exec.Command(path, args...)
 		cmd.Dir = filepath.Dir(path)
+		cmd.Env = backends.LaunchEnv()
 		if err := cmd.Start(); err != nil {
 			tried = append(tried, fmt.Sprintf("%s (%v)", path, err))
 			continue

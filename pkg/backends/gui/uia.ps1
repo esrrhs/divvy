@@ -231,13 +231,13 @@ function Invoke-Dump {
 
 function Collect-OwnedDialogs {
   $rows = New-Object System.Collections.ArrayList
-  $pid = [uint32]0
+  $ownerPid = [uint32]0
   try {
-    [void][DivvyNative]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$pid)
+    [void][DivvyNative]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$ownerPid)
   } catch { return @() }
-  if ($pid -eq 0) { return @() }
+  if ($ownerPid -eq 0) { return @() }
   $hwnds = $null
-  try { $hwnds = [DivvyNative]::OwnedDialogHwnds([IntPtr]$Hwnd, $pid) } catch { return @() }
+  try { $hwnds = [DivvyNative]::OwnedDialogHwnds([IntPtr]$Hwnd, $ownerPid) } catch { return @() }
   if ($null -eq $hwnds) { return @() }
   foreach ($raw in $hwnds) {
     try {
@@ -477,9 +477,20 @@ function Invoke-Type {
   # Clipboard fallback: focus (or click) the input and paste, without
   # submitting. Guarded by a real foreground check so a failed activation can
   # never type into another application.
+  #
+  # Some app windows refuse SetForegroundWindow from a background process even
+  # with SwitchToThisWindow. A synthetic click inside the composer is a
+  # user-level input event, so it activates the window anyway; retry the
+  # foreground check after clicking before giving up.
   if (-not (Ensure-Foreground)) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
-    return
+    if ($ClickX -ge 0 -and $ClickY -ge 0) {
+      [void](Invoke-ClickAt $ClickX $ClickY)
+      Start-Sleep -Milliseconds 300
+    }
+    if (-not (Ensure-Foreground)) {
+      Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
+      return
+    }
   }
   $focused = $false
   if ($null -ne $inputEl) {
@@ -535,8 +546,14 @@ function Invoke-Submit {
     return
   }
   if (-not (Ensure-Foreground)) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
-    return
+    if ($ClickX -ge 0 -and $ClickY -ge 0) {
+      [void](Invoke-ClickAt $ClickX $ClickY)
+      Start-Sleep -Milliseconds 300
+    }
+    if (-not (Ensure-Foreground)) {
+      Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground; click the app once and retry' })
+      return
+    }
   }
   $inputEl = $null
   if ($Strategy -ne 'click') {
@@ -604,10 +621,9 @@ function Find-NamedControl($root, [string]$pattern) {
 
 function Invoke-ClickName {
   $root = Get-Root
-  if (-not (Ensure-Foreground)) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
-    return
-  }
+  # InvokePattern and coordinate clicks both work without the window owning
+  # the foreground, so no foreground guard here: a refused activation must not
+  # block the daily check-in click.
   $el = Find-NamedControl $root $NameRegex
   if ($null -eq $el) {
     Write-Result ([pscustomobject]@{ ok = $false; reason = 'no control matched name regex' })

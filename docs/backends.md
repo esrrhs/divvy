@@ -51,6 +51,7 @@ divvy 只做两件事：**持有上层对话**、**操作底层 Agent 应用的�
 | `dumate` | cdp | 9225 | 发送按钮 `title="发送"`；首页示例文案用 `replace_draft` 覆盖；正文 `messageWrapper` 内最后一段 markdown |
 | `workbuddy` | cdp | 9223 | 正文根 `[data-assistant-content]`，合并多个 `.cr-markdown`；`iframe.cr-widget-iframe` 图示会截图内联 |
 | `minimax` | cdp | 9226 | 无发送按钮，`submit_key: Enter`；正文 `mavis-answer-flow`；首页常驻“升级套餐”不参与额度判断 |
+| `doubao` | gui | - | 豆包工作；页面只开放部分 DevTools 协议（可 attach、`Runtime.evaluate` 无响应），改走 UIA；输入区自绘、没有 Edit 控件，按坐标 `click_x/click_y=0.5/0.9` 点击后粘贴；首页未发现签到入口 |
 
 CDP 模式仍然是“操作界面”：divvy 在页面里聚焦输入框、`Input.insertText` 写请求、点击应用的发送按钮，再读取助手消息容器的文本（WorkBuddy 是 `.cr-markdown`）。不调用任何业务 API。
 
@@ -231,6 +232,18 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | `timing.*` | 轮询 / 稳定判定 / 最短等待 / 单轮超时 / 等应用启动 |
 | `busy_patterns` | 仍处于生成中的按钮名（正则） |
 | `quota.patterns` | 判定“额度用尽”的正则 |
+| `checkin.pattern` | 签到按钮名的正则（默认覆盖 签到/打卡/领取 与常见英文写法） |
+| `checkin.hold_seconds` | 应用就绪后保持打开的秒数，给应用记录签到的时间（默认 4） |
+
+## 一键签到
+
+侧栏「一键签到」会按顺序对选中的执行者做同一件事：启动应用 → 等窗口/页面就绪 → 若界面上有签到按钮就点一次 → 保持 `checkin.hold_seconds` 秒 → 关闭这次启动的进程。一个应用处理完再处理下一个，进度在弹窗里实时刷新。
+
+- 弹窗里的「已在运行的应用也关闭，重新启动后再签到」默认勾选：已经在运行的执行者会先被关闭，再重新启动走完整签到流程（适合只在启动时发放每日奖励的应用）。不想关掉某个正在使用的应用（例如正在里面工作的窗口），在列表里取消勾选它即可。
+- 不勾选该选项时，已运行的应用不会被关闭：GUI 应用会尝试用 UIA `Invoke` 点一次签到按钮（不抢焦点），CDP 应用只在调试端口可连时通过页面点击；连不上就跳过。
+- 某个执行者正在跑对话时，签到会跳过它；签到进行中，该执行者也会被占用，新的对话轮次会被拒绝，避免两边同时操作同一窗口。
+- CDP 应用由 divvy 带 `--remote-debugging-port` 拉起，签到结束后会结束这些进程；下次执行对话时会正常重新拉起。
+- **对已在运行、且不是 divvy 启动的应用（没有调试端口）无法“原地”签到**：Electron 不接受事后打开调试端口，这类窗口的 UIA 树通常也是空的。要么退出它，要么让它随签到一起重启。
 
 ## 平台与边界
 
@@ -252,6 +265,8 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 每轮都被判定额度用尽 | 应用里有常驻的“升级套餐”按钮；把它从 `quota.patterns` 去掉，改成只匹配弹窗文案 |
 | WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：内置 profile 会自动重启；若关掉了 `restart_if_running`，手动退出 WorkBuddy 后再发消息 |
 | 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` / `gui setup` 看具体哪一步 |
+| 应用启动后立刻退出，或报 `bad option: --remote-debugging-port` | 启动 divvy 的终端里带了 `ELECTRON_RUN_AS_NODE=1` / `NODE_OPTIONS`，Electron 会退化成 Node。divvy 在启动应用时会自动过滤这两个变量；若仍有问题，检查 `backends.json` 里的 `launch` 是否指到了应用自己的启动器 |
+| 签到显示“已启动（未能连接调试页面）” | 该应用的启动器拒绝调试参数；签到仍会正常打开并关闭应用，只是不点击签到按钮 |
 | Qoder 报“could not bring the window to the foreground” | divvy 现在先 `ShowWindow` + `SwitchToThisWindow` 再 `SetForegroundWindow`；仍失败时先点一下 Qoder 窗口再重试 |
 | CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |
 | 打开的是任务列表/空白页 | 应用先显示列表；配置 `cdp.new_chat_button`（内置 Trae 已配） |

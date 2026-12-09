@@ -27,6 +27,14 @@ type Reply = agent.Reply
 type Driver = agent.Executor
 type Info = agent.Info
 
+// Checkin types stay aliased so drivers implement the same optional
+// capability the server detects through pkg/agent.
+type (
+	CheckinRequest = agent.CheckinRequest
+	CheckinResult  = agent.CheckinResult
+	Checkiner      = agent.Checkiner
+)
+
 const (
 	UpdateStage = agent.UpdateStage
 	UpdateDelta = agent.UpdateDelta
@@ -68,6 +76,8 @@ type Profile struct {
 	Output OutputProfile `json:"output"`
 	Timing TimingProfile `json:"timing"`
 	Quota  QuotaProfile  `json:"quota"`
+	// Checkin configures the one-click daily check-in flow.
+	Checkin CheckinProfile `json:"checkin,omitempty"`
 }
 
 // CDPProfile configures the Chrome DevTools Protocol driver.
@@ -183,6 +193,18 @@ type QuotaProfile struct {
 	Patterns []string `json:"patterns,omitempty"`
 }
 
+// CheckinProfile configures the optional daily check-in step: the app is
+// opened, a visible check-in control (if any) is clicked, and the app is
+// closed again. Apps that are already running are never closed.
+type CheckinProfile struct {
+	// Pattern matches the visible check-in control's whole label. The
+	// default covers the common 签到/打卡/领取 labels plus English variants.
+	Pattern string `json:"pattern,omitempty"`
+	// HoldSeconds keeps the app open after it becomes ready so the app can
+	// record the check-in before it is closed.
+	HoldSeconds int `json:"hold_seconds,omitempty"`
+}
+
 // Normalize fills defaults so partially written user configs work. It also
 // lower-cases the backend name.
 func (p Profile) Normalize() Profile {
@@ -233,6 +255,12 @@ func (p Profile) Normalize() Profile {
 	if len(p.BusyPatterns) == 0 {
 		p.BusyPatterns = defaultBusyPatterns()
 	}
+	if strings.TrimSpace(p.Checkin.Pattern) == "" {
+		p.Checkin.Pattern = defaultCheckinPattern()
+	}
+	if p.Checkin.HoldSeconds <= 0 {
+		p.Checkin.HoldSeconds = 4
+	}
 	if p.Kind == "cdp" {
 		if p.CDP.Composer == "" {
 			p.CDP.Composer = `[contenteditable="true"], textarea`
@@ -253,6 +281,13 @@ func defaultBusyPatterns() []string {
 
 func defaultSendButtonPattern() string {
 	return `(?i)^(send|submit|send message|发送|发送消息|提交|提交消息)$`
+}
+
+// defaultCheckinPattern is a Go/JS-compatible alternation: the CDP driver
+// feeds it to JavaScript's RegExp, which does not support inline (?i), so
+// English alternatives spell out their own case classes.
+func defaultCheckinPattern() string {
+	return `^(每日签到|一键签到|立即签到|去签到|签到|打卡|领取今日|领取奖励|每日福利|[Cc]heck[ ._-]?[Ii]n|[Dd]aily[ ._-]?[Cc]heck[ ._-]?[Ii]n|[Cc]laim( [Rr]eward)?)$`
 }
 
 func defaultQuotaPatterns() []string {

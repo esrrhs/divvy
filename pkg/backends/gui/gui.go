@@ -264,6 +264,7 @@ func (d *Driver) launch() (bool, error) {
 		}
 		cmd := exec.Command(path)
 		cmd.Dir = filepath.Dir(path)
+		cmd.Env = backends.LaunchEnv()
 		if err := cmd.Start(); err != nil {
 			tried = append(tried, fmt.Sprintf("%s (%v)", path, err))
 			continue

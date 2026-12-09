@@ -25,7 +25,10 @@ type Info struct {
 	Name       string `json:"name"`
 	Available  bool   `json:"available"`
 	Launchable bool   `json:"launchable"`
-	Reason     string `json:"reason,omitempty"`
+	// Checkin reports whether this agent supports the one-click daily
+	// check-in capability.
+	Checkin bool   `json:"checkin"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // Request is one turn delivered through the virtual interface.
@@ -76,6 +79,43 @@ type Supervisor interface {
 	Names() []string
 	AutoOrder() []string
 	Executor(name string) (Executor, error)
+}
+
+// CheckinRequest configures one app's daily check-in run.
+type CheckinRequest struct {
+	// Wait bounds launch → ready for one app. Zero means the driver default.
+	Wait time.Duration
+	// Hold keeps the app open after it is ready, giving it time to record
+	// the check-in before it is closed. Zero means the profile default.
+	Hold time.Duration
+	// CloseRunning restarts an app that is already open: the existing
+	// processes are closed first, then the check-in runs on a fresh launch.
+	// Apps that are already running are otherwise left open (and only the
+	// check-in button is tried in place).
+	CloseRunning bool
+	// Log receives progress details.
+	Log *slog.Logger
+}
+
+// CheckinResult describes what one check-in run actually did.
+type CheckinResult struct {
+	// Already is set when the app was already open; such an app is never
+	// closed, so the user's working window stays untouched.
+	Already bool
+	// Launched reports that this run started the app.
+	Launched bool
+	// Clicked reports that a visible check-in button was clicked.
+	Clicked bool
+	// Note is a short human-readable summary.
+	Note string
+}
+
+// Checkiner is an optional Executor capability: open the app long enough for
+// its built-in daily check-in to happen (clicking a check-in button when one
+// is visible), then close it again. Apps that are already running are left
+// open. The upper layer only sees this interface, never a concrete driver.
+type Checkiner interface {
+	Checkin(ctx context.Context, req CheckinRequest) (CheckinResult, error)
 }
 
 // EmptySupervisor is the zero supervisor used before an adapter is installed.
