@@ -263,6 +263,9 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
+			// The daily reward bubble labels its claim button 立即领取 rather
+			// than 签到, so the generic pattern has to be widened here.
+			Checkin: CheckinProfile{Pattern: `^(立即领取|领取奖励|领取今日|签到|打卡)$`, HoldSeconds: 6},
 		},
 		{
 			Name:         "trae",

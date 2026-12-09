@@ -540,9 +540,18 @@ func (p *wsPage) Assistant(ctx context.Context) (assistantSnap, error) {
 }
 
 func (p *wsPage) ClickText(ctx context.Context, pattern string) (bool, error) {
+	// Open shadow roots are scanned too: WorkBuddy renders its daily check-in
+	// bubble (and other chrome widgets) inside web components, where a plain
+	// document.querySelectorAll cannot see it.
 	expr := fmt.Sprintf(`(() => { try {
   const re = new RegExp(%s);
-  const visible = [...document.querySelectorAll('button,[role="button"],li,div,span,a')]
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    for (const el of roots[i].querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+    }
+  }
+  const visible = roots.flatMap(r => [...r.querySelectorAll('button,[role="button"],li,div,span,a')])
     .filter(e => e.offsetParent !== null && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim()));
   const preferred = visible.filter(e => e.tagName === 'BUTTON' || e.getAttribute('role') === 'button');
   const target = preferred.length ? preferred[preferred.length - 1] : visible[visible.length - 1];
