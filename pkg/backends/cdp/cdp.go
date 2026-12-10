@@ -552,7 +552,12 @@ func (p *wsPage) ClickText(ctx context.Context, pattern string) (bool, error) {
     }
   }
   const visible = roots.flatMap(r => [...r.querySelectorAll('button,[role="button"],li,div,span,a')])
-    .filter(e => e.offsetParent !== null && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim()));
+    .filter(e => {
+      // offsetParent is null for position:fixed floating widgets (the daily
+      // claim bubble), so visibility is judged by the layout box instead.
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim());
+    });
   const preferred = visible.filter(e => e.tagName === 'BUTTON' || e.getAttribute('role') === 'button');
   const target = preferred.length ? preferred[preferred.length - 1] : visible[visible.length - 1];
   if (!target) return false;

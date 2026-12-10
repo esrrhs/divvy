@@ -110,23 +110,48 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	return res, nil
 }
 
-// clickCheckin polls for the configured check-in button for a few seconds;
-// freshly opened apps often show their home screen a moment after the frame
-// appears.
+// clickCheckin polls for the configured check-in button; freshly opened apps
+// often show their home screen a moment after the frame appears, and some
+// reward bubbles pop up much later.
 func (d *Driver) clickCheckin(ctx context.Context, hwnd int64, req backends.CheckinRequest) bool {
 	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
 	if pattern == "" || hwnd == 0 {
 		return false
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	wait := time.Duration(d.profile.Checkin.ClickWaitSeconds) * time.Second
+	interval := 1200 * time.Millisecond
+	if wait > 15*time.Second {
+		interval = 3 * time.Second
+	}
+	entrance := strings.TrimSpace(d.profile.Checkin.Entrance)
+	entered := entrance == ""
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		if clicked, err := d.auto.ClickName(ctx, hwnd, pattern); err == nil && clicked {
-			if req.Log != nil {
-				req.Log.Info("checkin clicked", "profile", d.profile.Name)
+		// Bound each probe so one slow accessibility query cannot eat the
+		// whole check-in budget.
+		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		var ok bool
+		var err error
+		if !entered {
+			ok, err = d.auto.ClickName(probeCtx, hwnd, entrance)
+			if err == nil && ok {
+				entered = true
+				if req.Log != nil {
+					req.Log.Info("checkin entrance opened", "profile", d.profile.Name)
+				}
 			}
-			return true
+		} else {
+			ok, err = d.auto.ClickName(probeCtx, hwnd, pattern)
+			if err == nil && ok {
+				if req.Log != nil {
+					req.Log.Info("checkin clicked", "profile", d.profile.Name)
+				}
+				cancel()
+				return true
+			}
 		}
-		if !sleepCtx(ctx, 1200*time.Millisecond) {
+		cancel()
+		if !sleepCtx(ctx, interval) {
 			return false
 		}
 	}

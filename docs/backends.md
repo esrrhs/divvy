@@ -234,6 +234,8 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | `quota.patterns` | 判定“额度用尽”的正则 |
 | `checkin.pattern` | 签到按钮名的正则（默认覆盖 签到/打卡/领取 与常见英文写法） |
 | `checkin.hold_seconds` | 应用就绪后保持打开的秒数，给应用记录签到的时间（默认 4） |
+| `checkin.click_wait_seconds` | 轮询签到按钮的最长秒数（默认 8）。WorkBuddy 的「Buddy加油站」气泡在启动约 80 秒后弹出、随后自动消失，内置已设 150；Trae 的「每日签到得 N 积分」侧栏卡片每天首启后数分钟才投递一次，内置已设 360 |
+| `checkin.entrance` | 可选：先点开的入口控件正则（侧栏卡片/头像菜单项），点开后再按 `checkin.pattern` 找签到按钮 |
 
 ## 一键签到
 

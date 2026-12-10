@@ -203,6 +203,13 @@ type CheckinProfile struct {
 	// HoldSeconds keeps the app open after it becomes ready so the app can
 	// record the check-in before it is closed.
 	HoldSeconds int `json:"hold_seconds,omitempty"`
+	// ClickWaitSeconds bounds polling for the check-in control. Some apps
+	// show their daily-reward bubble a minute or more after launch.
+	ClickWaitSeconds int `json:"click_wait_seconds,omitempty"`
+	// Entrance optionally matches a control that opens the check-in surface
+	// (a sidebar card or account-menu item). When set, the driver clicks it
+	// first and then looks for Pattern inside what opens.
+	Entrance string `json:"entrance,omitempty"`
 }
 
 // AppendNote joins a check-in note with a follow-up warning (for example an
@@ -276,6 +283,9 @@ func (p Profile) Normalize() Profile {
 	}
 	if p.Checkin.HoldSeconds <= 0 {
 		p.Checkin.HoldSeconds = 4
+	}
+	if p.Checkin.ClickWaitSeconds <= 0 {
+		p.Checkin.ClickWaitSeconds = 8
 	}
 	if p.Kind == "cdp" {
 		if p.CDP.Composer == "" {

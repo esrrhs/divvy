@@ -171,22 +171,48 @@ func (d *Driver) checkinWithoutPage(ctx context.Context, res backends.CheckinRes
 	return res, nil
 }
 
-// clickCheckin polls for the configured check-in control for a few seconds;
-// pages often render the composer before the daily-reward banner.
+// clickCheckin polls for the configured check-in control; pages often render
+// the composer before the daily-reward banner, and some bubbles pop up a
+// minute or more after launch.
 func (d *Driver) clickCheckin(ctx context.Context, pg page) bool {
 	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
 	if pattern == "" || pg == nil {
 		return false
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	wait := time.Duration(d.profile.Checkin.ClickWaitSeconds) * time.Second
+	interval := 1200 * time.Millisecond
+	if wait > 15*time.Second {
+		interval = 3 * time.Second
+	}
+	entrance := strings.TrimSpace(d.profile.Checkin.Entrance)
+	entered := entrance == ""
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		if ok, err := pg.ClickText(ctx, pattern); err == nil && ok {
-			if d.log != nil {
-				d.log.Info("checkin clicked", "profile", d.profile.Name)
+		// Bound each probe: on a loaded machine a single evaluate can hang
+		// for minutes and would otherwise eat the whole check-in budget.
+		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		var ok bool
+		var err error
+		if !entered {
+			ok, err = pg.ClickText(probeCtx, entrance)
+			if err == nil && ok {
+				entered = true
+				if d.log != nil {
+					d.log.Info("checkin entrance opened", "profile", d.profile.Name)
+				}
 			}
-			return true
+		} else {
+			ok, err = pg.ClickText(probeCtx, pattern)
+			if err == nil && ok {
+				if d.log != nil {
+					d.log.Info("checkin clicked", "profile", d.profile.Name)
+				}
+				cancel()
+				return true
+			}
 		}
-		if !sleepCtx(ctx, 1200*time.Millisecond) {
+		cancel()
+		if !sleepCtx(ctx, interval) {
 			return false
 		}
 	}

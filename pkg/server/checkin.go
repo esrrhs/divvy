@@ -28,7 +28,7 @@ const checkinBusyOwner = "divvy 一键签到"
 const (
 	checkinWaitTimeout = 60 * time.Second
 	checkinHoldTimeout = 0 // 0 = profile default
-	checkinRunTimeout  = 150 * time.Second
+	checkinRunTimeout  = 480 * time.Second
 )
 
 // checkinItem is one app's progress in a check-in run.

@@ -268,8 +268,9 @@ func DefaultProfiles() []Profile {
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
 			// The daily reward bubble labels its claim button 立即领取 rather
-			// than 签到, so the generic pattern has to be widened here.
-			Checkin: CheckinProfile{Pattern: `^(立即领取|领取奖励|领取今日|签到|打卡)$`, HoldSeconds: 6},
+			// than 签到, and it pops up ~80s after launch then auto-hides, so
+			// the click poll has to outlast that delay.
+			Checkin: CheckinProfile{Pattern: `^(立即领取|领取奖励|领取今日|签到|打卡)$`, HoldSeconds: 6, ClickWaitSeconds: 150},
 		},
 		{
 			Name:         "trae",
@@ -306,6 +307,10 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
+			// The daily check-in banner (立即签到) is delivered once per day
+			// several minutes after the first launch, so the poll must outlast
+			// that delay.
+			Checkin: CheckinProfile{Pattern: `^(立即签到|签到|领取|立即领取|打卡)$`, HoldSeconds: 6, ClickWaitSeconds: 360},
 		},
 		{
 			Name:         "dumate",
@@ -513,7 +518,7 @@ func mergeProfile(base, over Profile) Profile {
 	if len(over.Quota.Patterns) > 0 {
 		merged.Quota = over.Quota
 	}
-	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 {
+	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 || over.Checkin.ClickWaitSeconds > 0 || strings.TrimSpace(over.Checkin.Entrance) != "" {
 		if strings.TrimSpace(over.Checkin.Pattern) == "" {
 			over.Checkin.Pattern = merged.Checkin.Pattern
 		}
