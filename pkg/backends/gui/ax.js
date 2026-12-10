@@ -1,0 +1,153 @@
+// divvy macOS accessibility helper, run with: osascript -l JavaScript ax.js <action> [args…]
+// Actions:
+//   trusted                     -> {trusted}
+//   list                        -> [{pid,hwnd,title,process,width,height,minimized,visible}]
+//   restore <pid> <windowIndex> -> {ok}
+//   click-name <pid> <windowIndex> <nameRegex> -> {ok,name?,reason?}
+//
+// Windows have no HWND on macOS; divvy encodes them as pid*1000 + (1-based
+// System Events window index), and every action re-resolves the window from
+// that pair.
+
+ObjC.import('ApplicationServices');
+ObjC.import('CoreGraphics');
+ObjC.import('unistd');
+
+const MAX_NODES = 6000;
+const BUTTON_ROLES = {
+  AXButton: true, AXLink: true, AXMenuItem: true, AXCheckBox: true,
+  AXRadioButton: true, AXTab: true, AXPopUpButton: true, AXMenuButton: true,
+};
+
+function run(argv) {
+  const action = argv[0];
+  if (action === 'trusted') {
+    return JSON.stringify({ trusted: !!$.AXIsProcessTrusted() });
+  }
+  const se = Application('System Events');
+  switch (action) {
+    case 'list':
+      return JSON.stringify(listWindows(se));
+    case 'restore':
+      return JSON.stringify(restore(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
+    case 'click-name':
+      return JSON.stringify(clickName(se, parseInt(argv[1], 10), parseInt(argv[2], 10), argv[3]));
+    default:
+      throw new Error('unknown action: ' + action);
+  }
+}
+
+function processByPid(se, pid) {
+  return se.processes.byId(pid);
+}
+
+function listWindows(se) {
+  const out = [];
+  let procs;
+  try {
+    procs = se.processes.whose({ backgroundOnly: false })();
+    procs.length; // force evaluation inside the guard
+  } catch (e) { return out; }
+  for (const p of procs) {
+    let pid, name, wins;
+    try {
+      pid = p.unixId();
+      name = p.name();
+      wins = p.windows();
+    } catch (e) { continue; }
+    for (let i = 0; i < wins.length; i++) {
+      const w = wins[i];
+      let title = '';
+      try { title = w.name() || ''; } catch (e) {}
+      let pos = [0, 0], size = [0, 0];
+      try { pos = w.position(); size = w.size(); } catch (e) { continue; }
+      let minimized = false;
+      try { minimized = !!w.attributes.byName('AXMinimized').value(); } catch (e) {}
+      out.push({
+        pid: pid,
+        hwnd: pid * 1000 + i + 1,
+        title: title,
+        process: name,
+        width: size[0],
+        height: size[1],
+        minimized: minimized,
+        visible: true,
+      });
+    }
+  }
+  return out;
+}
+
+function restore(se, pid, idx) {
+  const p = processByPid(se, pid);
+  try { p.frontmost = true; } catch (e) {}
+  try { p.windows[idx - 1].attributes.byName('AXMinimized').value = false; } catch (e) {}
+  return { ok: true };
+}
+
+// batch reads one property from every element in a single Apple event;
+// per-element reads are the slow fallback when the batch form fails.
+function batch(elems, prop) {
+  try {
+    const values = elems[prop]();
+    if (Array.isArray(values) && values.length === elems.length) return values;
+  } catch (e) {}
+  return elems.map(el => {
+    try { return el[prop](); } catch (e) { return null; }
+  });
+}
+
+function clickName(se, pid, idx, pattern) {
+  const p = processByPid(se, pid);
+  // Chromium/Electron builds its accessibility tree only on demand; this
+  // attribute is the documented switch (harmless on native AppKit apps).
+  try { p.attributes.byName('AXManualAccessibility').value = true; } catch (e) {}
+  const win = p.windows[idx - 1];
+  let elems;
+  try { elems = win.entireContents(); } catch (e) {
+    return { ok: false, reason: 'cannot read window contents: ' + e.message };
+  }
+  if (elems.length > MAX_NODES) elems = elems.slice(0, MAX_NODES);
+  if (elems.length === 0) return { ok: false, reason: 'empty window' };
+  const re = new RegExp(pattern);
+  const roles = batch(elems, 'role');
+  const names = batch(elems, 'name');
+  const descs = batch(elems, 'description');
+  let fallback = -1;
+  for (let i = 0; i < elems.length; i++) {
+    const nm = names[i] || '';
+    const ds = descs[i] || '';
+    if (!re.test(nm) && !re.test(ds)) continue;
+    if (BUTTON_ROLES[roles[i]]) return press(elems[i], nm || ds);
+    if (fallback < 0) fallback = i;
+  }
+  if (fallback >= 0) return press(elems[fallback], names[fallback] || descs[fallback] || '');
+  return { ok: false, reason: 'no control matched name regex' };
+}
+
+function press(el, name) {
+  try {
+    el.actions.byName('AXPress').perform();
+    return { ok: true, name: name };
+  } catch (e) {}
+  try {
+    const pos = el.position();
+    const size = el.size();
+    if (size[0] > 0 && size[1] > 0) {
+      clickAt(pos[0] + size[0] / 2, pos[1] + size[1] / 2);
+      return { ok: true, name: name, clicked: true };
+    }
+  } catch (e) {}
+  return { ok: false, reason: 'matched control is not invokable' };
+}
+
+function clickAt(x, y) {
+  const pt = $.CGPointMake(x, y);
+  // kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGHIDEventTap=0,
+  // kCGMouseButtonLeft=0.
+  const down = $.CGEventCreateMouseEvent(null, 1, pt, 0);
+  const up = $.CGEventCreateMouseEvent(null, 2, pt, 0);
+  $.CGEventPost(0, down);
+  $.usleep(60000);
+  $.CGEventPost(0, up);
+}

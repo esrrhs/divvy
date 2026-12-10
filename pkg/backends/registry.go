@@ -222,6 +222,8 @@ func DefaultProfiles() []Profile {
 				`%PROGRAMFILES%\Qoder CN\Qoder CN.exe`,
 				`%LOCALAPPDATA%\Programs\Qoder\Qoder.exe`,
 				`%PROGRAMFILES%\Qoder\Qoder.exe`,
+				`/Applications/Qoder.app/Contents/MacOS/Qoder`,
+				`$HOME/Applications/Qoder.app/Contents/MacOS/Qoder`,
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
 			// GUI setup uses UIA name regexes. Defaults are best-effort for
@@ -243,6 +245,8 @@ func DefaultProfiles() []Profile {
 				`D:\Program Files\wb\WorkBuddy\WorkBuddy.exe`,
 				`%PROGRAMFILES%\WorkBuddy\WorkBuddy.exe`,
 				`%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe`,
+				`/Applications/WorkBuddy.app/Contents/MacOS/Electron`,
+				`$HOME/Applications/WorkBuddy.app/Contents/MacOS/Electron`,
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9223"},
 			CDP: CDPProfile{
@@ -275,6 +279,9 @@ func DefaultProfiles() []Profile {
 			Launch: []string{
 				`%LOCALAPPDATA%\Programs\Trae CN\Trae CN.exe`,
 				`%PROGRAMFILES%\Trae CN\Trae CN.exe`,
+				`/Applications/Trae CN.app/Contents/MacOS/Electron`,
+				`/Applications/Trae.app/Contents/MacOS/Electron`,
+				`$HOME/Applications/Trae CN.app/Contents/MacOS/Electron`,
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9224"},
 			CDP: CDPProfile{
@@ -308,6 +315,8 @@ func DefaultProfiles() []Profile {
 			Launch: []string{
 				`%LOCALAPPDATA%\Programs\DuMate\DuMate.exe`,
 				`%PROGRAMFILES%\DuMate\DuMate.exe`,
+				`/Applications/DuMate.app/Contents/MacOS/DuMate`,
+				`$HOME/Applications/DuMate.app/Contents/MacOS/DuMate`,
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9225"},
 			CDP: CDPProfile{
@@ -337,6 +346,8 @@ func DefaultProfiles() []Profile {
 			Launch: []string{
 				`%LOCALAPPDATA%\Programs\MiniMax Code\MiniMax Code.exe`,
 				`%PROGRAMFILES%\MiniMax Code\MiniMax Code.exe`,
+				`/Applications/MiniMax Code.app/Contents/MacOS/MiniMax Code`,
+				`$HOME/Applications/MiniMax Code.app/Contents/MacOS/MiniMax Code`,
 			},
 			LaunchArgs: []string{"--remote-debugging-port=9226"},
 			CDP: CDPProfile{
@@ -372,6 +383,8 @@ func DefaultProfiles() []Profile {
 			Launch: []string{
 				`%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`,
 				`%LOCALAPPDATA%\DoubaoWork\Application\app\DoubaoWork.exe`,
+				`/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork`,
+				`$HOME/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork`,
 			},
 			// 豆包工作的输入区是自绘的，UIA 里没有 Edit 控件，只能按坐标点击后粘贴。
 			Input: InputProfile{Strategy: "auto", ClickX: 0.62, ClickY: 0.88},

@@ -16,7 +16,7 @@
 - **目录优先**：先建/选项目目录，再在目录下开展工作；侧栏按目录分组，每个目录可独立新建对话。底层 Agent 启动新任务时会自动打开同一工作区，并把权限设为完全访问（不同应用叫“完全访问/始终授权”）。
 - **纯代理**：没有内置模型、没有任务树、没有工具循环。真正改代码的是外部 Agent 应用。
 - **统一虚拟接口**：上层会话/UI 只依赖 `pkg/agent` 的 Supervisor/Executor，具体 WorkBuddy/Qoder/CDP/GUI 适配器在 `pkg/backends` 内；架构测试禁止 Server 直接 import 适配层。
-- **直接操作应用**：Windows UI Automation 找窗口/输入框/发送按钮；不调用应用 API，不需要它的 token。
+- **直接操作应用**：Windows UI Automation / macOS 辅助功能 API 找窗口/输入框/发送按钮；不调用应用 API，不需要它的 token。
 - **上层会话是事实源**：消息、工作日志、切换记录都在 divvy；切换执行者只换“谁来干”。
 - **auto 执行者**：新建/切换时可选 `auto`，divvy 按 workbuddy → trae → dumate → minimax → qoder → doubao 挑一个可用 Agent；不可用或额度用尽自动换下一个。模型不固定，由当前 Agent 的 Auto/默认设置决定。
 - **额度迁移**：识别“额度/套餐用尽”后按备选链切换，并把本轮连同摘要重交给新 Agent。
@@ -113,7 +113,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 ## 平台边界
 
-- GUI 驱动和桌面窗口目前仅 Windows 10/11；macOS/Linux 可用 `-web` 启动 UI，但 GUI 执行者会显示不可用。
+- GUI 对话驱动和桌面窗口目前仅 Windows 10/11；macOS 上 GUI 执行者支持一键签到（走系统辅助功能 API，需授权），对话驱动暂不可用。macOS/Linux 用 `-web` 或 `-no-open` 启动 UI。
 - 如果启动时报“无法创建桌面窗口”，安装 Microsoft Edge WebView2 Runtime，或临时用 `-web` 打开。
 - 应用需要已登录且聊天窗口可操作。最小化窗口会尝试自动还原；如果仍还原不了（例如缩到托盘），会给出明确错误而不是空读。锁屏或尚未登录时会检测并直接报错，不会尝试注入按键或绕过会话保护。
 - 读回的是“屏幕上新增的文本”，应用自己画的工具日志也会进入回复。

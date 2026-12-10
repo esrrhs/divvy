@@ -1,0 +1,168 @@
+//go:build darwin
+
+package gui
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/esrrhs/divvy/pkg/backends"
+)
+
+//go:embed ax.js
+var axScript string
+
+// axAutomation talks to the macOS Accessibility API through System Events
+// (JXA via osascript), keeping divvy free of CGO dependencies just like the
+// PowerShell/UIA bridge on Windows. It implements the window operations the
+// one-click check-in needs; driving a full conversation (text tree dump,
+// typing, submit) is still Windows-only.
+type axAutomation struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+func newAutomation() (automation, error) { return &axAutomation{}, nil }
+
+// macOS has no HWND; windows are addressed as pid*1000 + 1-based index.
+func encodeHwnd(pid, index int) int64 { return int64(pid)*1000 + int64(index) }
+func decodeHwnd(hwnd int64) (pid, index int) {
+	return int(hwnd / 1000), int(hwnd % 1000)
+}
+
+func (a *axAutomation) scriptPath() (string, error) {
+	a.once.Do(func() {
+		f, err := os.CreateTemp("", "divvy-ax-*.js")
+		if err != nil {
+			a.err = err
+			return
+		}
+		name := f.Name()
+		if _, err := f.WriteString(axScript); err != nil {
+			_ = f.Close()
+			_ = os.Remove(name)
+			a.err = err
+			return
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(name)
+			a.err = err
+			return
+		}
+		a.path = name
+	})
+	if a.err != nil {
+		return "", fmt.Errorf("prepare ax script: %w", a.err)
+	}
+	return a.path, nil
+}
+
+func (a *axAutomation) run(ctx context.Context, action string, args ...string) ([]byte, error) {
+	script, err := a.scriptPath()
+	if err != nil {
+		return nil, err
+	}
+	full := append([]string{"-l", "JavaScript", script, action}, args...)
+	cmd := exec.CommandContext(ctx, "osascript", full...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return nil, fmt.Errorf("ax %s: %v: %s", action, err, backends.Summarize(msg, 400))
+	}
+	return bytes.TrimSpace(stdout.Bytes()), nil
+}
+
+func (a *axAutomation) Available(ctx context.Context) error {
+	if _, err := exec.LookPath("osascript"); err != nil {
+		return fmt.Errorf("%w: 未找到 osascript；macOS GUI 驱动依赖系统自带的脚本桥", backends.ErrUnavailable)
+	}
+	out, err := a.run(ctx, "trusted")
+	if err != nil {
+		return fmt.Errorf("%w: 无法检查辅助功能权限：%v", backends.ErrUnavailable, err)
+	}
+	var res struct {
+		Trusted bool `json:"trusted"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return fmt.Errorf("parse trusted result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.Trusted {
+		return fmt.Errorf("%w: 需要辅助功能权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许运行 divvy 的程序（终端或 divvy 本身），然后重试", backends.ErrUnavailable)
+	}
+	return nil
+}
+
+func (a *axAutomation) ListWindows(ctx context.Context) ([]Window, error) {
+	out, err := a.run(ctx, "list")
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	var wins []Window
+	if err := json.Unmarshal(out, &wins); err != nil {
+		return nil, fmt.Errorf("parse window list: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	return wins, nil
+}
+
+func (a *axAutomation) Restore(ctx context.Context, hwnd int64) error {
+	pid, idx := decodeHwnd(hwnd)
+	if pid <= 0 || idx <= 0 {
+		return fmt.Errorf("invalid window handle %d", hwnd)
+	}
+	_, err := a.run(ctx, "restore", strconv.Itoa(pid), strconv.Itoa(idx))
+	return err
+}
+
+func (a *axAutomation) ClickName(ctx context.Context, hwnd int64, namePattern string) (bool, error) {
+	pid, idx := decodeHwnd(hwnd)
+	if pid <= 0 || idx <= 0 {
+		return false, fmt.Errorf("invalid window handle %d", hwnd)
+	}
+	out, err := a.run(ctx, "click-name", strconv.Itoa(pid), strconv.Itoa(idx), namePattern)
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse click-name result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	return res.OK, nil
+}
+
+var errMacConversationUnsupported = fmt.Errorf("%w: macOS 的 GUI 驱动目前仅支持一键签到；对话驱动（读取文本树/输入/发送）暂只支持 Windows", backends.ErrUnavailable)
+
+func (a *axAutomation) Dump(context.Context, int64) (*Snapshot, error) {
+	return nil, errMacConversationUnsupported
+}
+
+func (a *axAutomation) Type(context.Context, int64, string, backends.InputProfile) error {
+	return errMacConversationUnsupported
+}
+
+func (a *axAutomation) Submit(context.Context, int64, backends.InputProfile) (bool, error) {
+	return false, errMacConversationUnsupported
+}
+
+func (a *axAutomation) SetEdit(context.Context, int64, string, string) (bool, error) {
+	return false, errMacConversationUnsupported
+}

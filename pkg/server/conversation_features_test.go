@@ -3,6 +3,7 @@ package server
 import (
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +14,11 @@ func TestRenameConversation(t *testing.T) {
 	alpha := backends.NewScripted("alpha", backends.ScriptedTurn{Reply: "hello"})
 	_, ts := backendServer(t, map[string]*backends.Scripted{"alpha": alpha}, "alpha")
 	workdir := t.TempDir()
+	// The server canonicalizes workdirs; on macOS t.TempDir() lives under
+	// the /var -> /private/var symlink.
+	if real, err := filepath.EvalSymlinks(workdir); err == nil {
+		workdir = real
+	}
 	conv := createConv(t, ts, map[string]any{"workdir": workdir, "backend": "alpha", "title": "old title"})
 	id := conv["id"].(string)
 
