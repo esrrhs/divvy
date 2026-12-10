@@ -150,3 +150,17 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+func TestAppendNote(t *testing.T) {
+	cases := []struct{ note, extra, want string }{
+		{"已点击签到", "", "已点击签到"},
+		{"", "应用未能关闭：超时", "应用未能关闭：超时"},
+		{"已点击签到", "应用未能关闭：超时", "已点击签到；应用未能关闭：超时"},
+		{"", "  ", ""},
+	}
+	for _, c := range cases {
+		if got := AppendNote(c.note, c.extra); got != c.want {
+			t.Fatalf("AppendNote(%q, %q) = %q, want %q", c.note, c.extra, got, c.want)
+		}
+	}
+}

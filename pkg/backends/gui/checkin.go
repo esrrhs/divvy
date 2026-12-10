@@ -59,8 +59,10 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	}
 	res.Launched = true
 	defer func() {
-		if cerr := backends.StopProcesses(d.profile.ProcessNames); cerr != nil && err == nil {
-			err = fmt.Errorf("关闭 %s 失败：%w", d.profile.Name, cerr)
+		// The check-in already happened at this point, so a slow close is
+		// reported as a note instead of failing the whole item.
+		if cerr := backends.StopProcesses(d.profile.ProcessNames); cerr != nil {
+			res.Note = backends.AppendNote(res.Note, "应用未能关闭："+cerr.Error())
 		}
 	}()
 

@@ -243,6 +243,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 - 不勾选该选项时，已运行的应用不会被关闭：GUI 应用会尝试点一次签到按钮（Windows 用 UIA `Invoke`，macOS 用辅助功能 `AXPress`，不抢焦点），CDP 应用只在调试端口可连时通过页面点击；连不上就跳过。
 - 某个执行者正在跑对话时，签到会跳过它；签到进行中，该执行者也会被占用，新的对话轮次会被拒绝，避免两边同时操作同一窗口。
 - CDP 应用由 divvy 带 `--remote-debugging-port` 拉起，签到结束后会结束这些进程；下次执行对话时会正常重新拉起。
+- 关闭阶段最多等 25 秒，按 PID 逐个结束并反复核对（Electron 的 helper、自带的 repair/守护进程退出慢，12 秒会把“正在退出”误报成“无法关闭”）。真的关不掉时，消息会列出仍在运行的 PID 和原因；如果签到本身已经完成、只是应用没关掉，会显示“应用未能关闭：…”的附注，不再把整项判为失败。
 - **对已在运行、且不是 divvy 启动的应用（没有调试端口）无法“原地”签到**：Electron 不接受事后打开调试端口，这类窗口的 UIA 树通常也是空的。要么退出它，要么让它随签到一起重启。
 
 ## 平台与边界
@@ -268,6 +269,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` / `gui setup` 看具体哪一步 |
 | 应用启动后立刻退出，或报 `bad option: --remote-debugging-port` | 启动 divvy 的终端里带了 `ELECTRON_RUN_AS_NODE=1` / `NODE_OPTIONS`，Electron 会退化成 Node。divvy 在启动应用时会自动过滤这两个变量；若仍有问题，检查 `backends.json` 里的 `launch` 是否指到了应用自己的启动器 |
 | 签到显示“已启动（未能连接调试页面）” | 该应用的启动器拒绝调试参数；签到仍会正常打开并关闭应用，只是不点击签到按钮 |
+| 签到提示“无法关闭 / 仍有 N 个进程未退出” | 消息里的 PID 和原因说明卡在哪：拒绝访问通常是应用以管理员身份运行；否则多是应用自带的守护/修复进程把它又拉起来了。手动退出该应用后重试，或在签到弹窗里取消勾选它（勾选“已运行也关闭”时才会走到这一步） |
 | Qoder 报“could not bring the window to the foreground” | divvy 现在先 `ShowWindow` + `SwitchToThisWindow` 再 `SetForegroundWindow`；仍失败时先点一下 Qoder 窗口再重试 |
 | CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |
 | 打开的是任务列表/空白页 | 应用先显示列表；配置 `cdp.new_chat_button`（内置 Trae 已配） |

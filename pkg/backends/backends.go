@@ -205,6 +205,22 @@ type CheckinProfile struct {
 	HoldSeconds int `json:"hold_seconds,omitempty"`
 }
 
+// AppendNote joins a check-in note with a follow-up warning (for example an
+// app that stayed open after the check-in already happened) so the run is not
+// reported as a failed check-in.
+func AppendNote(note, extra string) string {
+	note = strings.TrimSpace(note)
+	extra = strings.TrimSpace(extra)
+	switch {
+	case extra == "":
+		return note
+	case note == "":
+		return extra
+	default:
+		return note + "；" + extra
+	}
+}
+
 // Normalize fills defaults so partially written user configs work. It also
 // lower-cases the backend name.
 func (p Profile) Normalize() Profile {
