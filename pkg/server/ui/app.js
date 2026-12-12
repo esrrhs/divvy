@@ -16,6 +16,7 @@
     copiedId: "",
     checkinPoll: null,
     checkinResultShown: false,
+    platform: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -252,6 +253,7 @@
       api("/api/conversations"),
     ]);
     state.backends = backends.backends || [];
+    state.platform = backends.platform || "";
     state.defaultBackend = backends.default || "auto";
     state.workdir = backends.workdir || "";
     state.settings = settings;
@@ -445,6 +447,32 @@
       .join("");
   }
 
+  async function openAccessibilitySettingsIfNeeded() {
+    const required = state.platform === "darwin" && state.backends.some((b) =>
+      b.checkin && !b.available && (b.reason || "").includes("辅助功能权限"));
+    if (!required) return;
+    try {
+      await api("/api/accessibility-settings", { method: "POST" });
+      els.checkinSummary.textContent =
+        "已打开“辅助功能”设置。请勾选 divvy、启动 divvy 的终端或 osascript，完成后重新打开此面板。";
+    } catch (err) {
+      els.checkinError.textContent = "无法自动打开辅助功能设置：" + err.message;
+      els.checkinError.hidden = false;
+    }
+  }
+
+  async function refreshCheckinBackends() {
+    const data = await api("/api/backends");
+    state.backends = data.backends || [];
+    state.platform = data.platform || "";
+  }
+
+  async function showCheckinPicker() {
+    await refreshCheckinBackends();
+    renderCheckinPicker();
+    await openAccessibilitySettingsIfNeeded();
+  }
+
   function renderCheckinJob(job) {
     const items = (job && job.items) || [];
     if (!items.length) {
@@ -516,24 +544,31 @@
     els.checkinStart.disabled = false;
     els.modalCheckin.hidden = false;
     try {
-      const job = await api("/api/checkin");
-      if (job && job.running) {
-        renderCheckinJob(job);
-        pollCheckin();
-        return;
-      }
-      if (job && job.items && job.items.length) {
-        renderCheckinJob(job);
-        return;
-      }
-    } catch (_) { /* fall through to the picker */ }
-    renderCheckinPicker();
+      await refreshCheckinBackends();
+    } catch (err) {
+      els.checkinError.textContent = err.message;
+      els.checkinError.hidden = false;
+    }
+    let job = null;
+    try {
+      job = await api("/api/checkin");
+    } catch (err) {
+      els.checkinError.textContent = err.message;
+      els.checkinError.hidden = false;
+    }
+    if (job && job.items && job.items.length) {
+      renderCheckinJob(job);
+      if (job.running) pollCheckin();
+    } else {
+      renderCheckinPicker();
+    }
+    await openAccessibilitySettingsIfNeeded();
   }
 
   async function startCheckin() {
     // The button doubles as "back to the picker" after a finished run.
     if (state.checkinResultShown) {
-      renderCheckinPicker();
+      await showCheckinPicker();
       els.checkinStart.textContent = "开始签到";
       return;
     }

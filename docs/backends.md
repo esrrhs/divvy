@@ -289,7 +289,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 
 ## 平台与边界
 
-- **GUI 对话驱动只支持 Windows 10/11**（Windows PowerShell + UI Automation）。**macOS 的 GUI 执行者支持一键签到**：通过 osascript/JXA 调系统辅助功能 API 列窗口、点签到按钮，需要在 系统偏好设置 → 安全性与隐私 → 隐私 → 辅助功能 里授权（弹窗允许，或手动添加 `/usr/bin/osascript`）；读文本树/输入/发送等对话能力暂不实现。内置 profile 已带 `/Applications/*.app` 启动路径；进程匹配按可执行文件名和 .app bundle 名（Trae CN、WorkBuddy 的可执行文件叫 `Electron`，按 bundle 名识别，不会误伤其它 Electron 应用）。Linux 可以打开 UI、使用 CDP 执行者，应用路径需要自行配置。
+- **GUI 对话驱动只支持 Windows 10/11**（Windows PowerShell + UI Automation）。**macOS 的 GUI 执行者支持一键签到**：通过 osascript/JXA 调系统辅助功能 API 列窗口、点签到按钮。打开“一键签到”时 divvy 会自动弹出“隐私与安全性 → 辅助功能”，请授权实际运行 divvy 的程序：独立 app 即 `divvy`，从终端启动则是终端；也可以手动添加 `/usr/bin/osascript`。读文本树/输入/发送等对话能力暂不实现。内置 profile 已带 `/Applications/*.app` 启动路径；进程匹配按可执行文件名和 .app bundle 名（Trae CN、WorkBuddy 的可执行文件叫 `Electron`，按 bundle 名识别，不会误伤其它 Electron 应用）。Linux 可以打开 UI、使用 CDP 执行者，应用路径需要自行配置。
 - 应用需要已登录且聊天窗口可操作。最小化窗口会尝试自动还原；还原失败（例如缩到托盘）会给出明确错误。锁屏、未登录或远程会话断开时会检测并直接报错，不会尝试注入按键或绕过会话保护。
 - 一个应用窗口 = 一条底层聊天线程。两个 divvy 对话不能同时操作同一执行者（并发会被拒绝）。先后共用同一窗口时会强制交接并附上隔离说明，避免上下文被悄悄串在一起；无法在同一窗口里做到完全隔离。需要更强隔离时，使用不同应用实例或分批执行。
 - 应用把自己的工具日志、思考过程也画在窗口里时，读回来的回复会包含这些文本；这是“直接读屏”的代价。
@@ -300,7 +300,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 现象 | 处理 |
 |---|---|
 | “不可用：未找到 powershell.exe” | Windows 自带 PowerShell 被裁剪；安装 Windows PowerShell 5.1 |
-| macOS 报“需要辅助功能权限” | 系统偏好设置 → 安全性与隐私 → 隐私 → 辅助功能：允许弹窗请求，或点 `+` 后按 ⌘⇧G 输入 `/usr/bin/osascript` 添加；从终端运行时也可授权该终端 |
+| macOS 报“需要辅助功能权限” | 打开“一键签到”会自动进入系统设置；勾选 `divvy` 或启动它的终端，也可点 `+` 后按 ⌘⇧G 输入 `/usr/bin/osascript` 添加，完成后重开签到面板 |
 | “没有找到 xxx 的窗口” | 先启动应用，或把 `launch` 路径写对；`process_names` 用任务管理器里的进程名 |
 | 回复为空 / 一直不结束 | 调大 `settle_seconds`；确认应用完成时没有持续动画文本；`input` 是否点进了聊天框 |
 | 回复把用户消息也带回来 | 默认会剥掉完全一致的回显；应用截断/改写回显时可在 issue 里给出控件树样例 |

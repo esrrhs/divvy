@@ -313,6 +313,22 @@ func TestFindWindowPrefersTitleMatchAndBiggerWindow(t *testing.T) {
 	}
 }
 
+func TestWaitContentWaitsForWindowContent(t *testing.T) {
+	auto := &fakeAuto{snaps: []Snapshot{{}, {Texts: stringList{"你好"}}}}
+	driver := &Driver{profile: backends.Profile{Name: "example"}, auto: auto}
+
+	start := time.Now()
+	if !driver.waitContent(context.Background(), 1, 5*time.Second) {
+		t.Fatal("waitContent gave up before the content showed up")
+	}
+	if auto.dumpIdx != 1 {
+		t.Fatalf("content probes=%d, want 2", auto.dumpIdx+1)
+	}
+	if time.Since(start) < 800*time.Millisecond {
+		t.Fatal("waitContent did not wait for the content to load")
+	}
+}
+
 func TestDriverPreSendQuotaAndBusyRefuseToType(t *testing.T) {
 	quotaAuto := &fakeAuto{wins: []Window{baseWindow()}}
 	// Quota is judged from UI chrome, not from whatever the transcript

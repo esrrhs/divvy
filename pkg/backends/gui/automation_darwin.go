@@ -101,7 +101,7 @@ func (a *axAutomation) Available(ctx context.Context) error {
 		return fmt.Errorf("parse trusted result: %v (%s)", err, backends.Summarize(string(out), 200))
 	}
 	if !res.Trusted {
-		return fmt.Errorf("%w: 需要辅助功能权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许运行 divvy 的程序（终端或 divvy 本身），然后重试", backends.ErrUnavailable)
+		return fmt.Errorf("%w: 需要辅助功能权限：请在系统设置中允许 divvy、启动它的终端或 osascript，然后重试", backends.ErrUnavailable)
 	}
 	return nil
 }

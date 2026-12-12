@@ -222,6 +222,8 @@ func DefaultProfiles() []Profile {
 				`%PROGRAMFILES%\Qoder CN\Qoder CN.exe`,
 				`%LOCALAPPDATA%\Programs\Qoder\Qoder.exe`,
 				`%PROGRAMFILES%\Qoder\Qoder.exe`,
+				`/Applications/Qoder CN.app/Contents/MacOS/Qoder CN`,
+				`$HOME/Applications/Qoder CN.app/Contents/MacOS/Qoder CN`,
 				`/Applications/Qoder.app/Contents/MacOS/Qoder`,
 				`$HOME/Applications/Qoder.app/Contents/MacOS/Qoder`,
 			},

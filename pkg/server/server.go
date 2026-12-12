@@ -161,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/checkin", s.handleStartCheckin)
 	mux.HandleFunc("GET /api/checkin", s.handleGetCheckin)
 	mux.HandleFunc("GET /api/checkin/evidence/{name}", s.handleCheckinEvidence)
+	mux.HandleFunc("POST /api/accessibility-settings", s.handleOpenAccessibilitySettings)
 	mux.HandleFunc("/", s.handleStatic)
 	return s.hostGuard(s.tokenGuard(s.logRequests(s.recoverPanics(mux))))
 }
