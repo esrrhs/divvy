@@ -383,6 +383,14 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
+			// The usage-ring button opens a popover whose check-in section
+			// claims via 签到得 N; without opening it nothing is clickable.
+			Checkin: CheckinProfile{
+				Pattern:          `^(签到得\s*\d+|立即签到|签到|领取|立即领取|打卡)$`,
+				EntranceSelector: `button[data-testid="sidebar-usage-ring"]`,
+				HoldSeconds:      6,
+				ClickWaitSeconds: 30,
+			},
 		},
 		{
 			// 豆包工作: Chromium shell whose page target answers only part of
