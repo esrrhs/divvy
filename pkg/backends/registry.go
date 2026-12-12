@@ -307,10 +307,16 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
-			// The daily check-in banner (立即签到) is delivered once per day
-			// several minutes after the first launch, so the poll must outlast
-			// that delay.
-			Checkin: CheckinProfile{Pattern: `^(立即签到|签到|领取|立即领取|打卡)$`, HoldSeconds: 6, ClickWaitSeconds: 360},
+			// The daily check-in banner (立即签到/签到) is delivered once per day
+			// several minutes after the first launch; the reliable path is the
+			// account menu: avatar button → 每日签到 → banner 签到 button.
+			Checkin: CheckinProfile{
+				Pattern:          `^(立即签到|签到|领取|立即领取|打卡)$`,
+				Entrance:         `^每日签到$`,
+				EntranceSelector: `button[class*="accountTrigger"]`,
+				HoldSeconds:      6,
+				ClickWaitSeconds: 60,
+			},
 		},
 		{
 			Name:         "dumate",
@@ -518,7 +524,7 @@ func mergeProfile(base, over Profile) Profile {
 	if len(over.Quota.Patterns) > 0 {
 		merged.Quota = over.Quota
 	}
-	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 || over.Checkin.ClickWaitSeconds > 0 || strings.TrimSpace(over.Checkin.Entrance) != "" {
+	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 || over.Checkin.ClickWaitSeconds > 0 || strings.TrimSpace(over.Checkin.Entrance) != "" || strings.TrimSpace(over.Checkin.EntranceSelector) != "" {
 		if strings.TrimSpace(over.Checkin.Pattern) == "" {
 			over.Checkin.Pattern = merged.Checkin.Pattern
 		}

@@ -121,7 +121,7 @@ func (d *Driver) clickCheckin(ctx context.Context, hwnd int64, req backends.Chec
 	wait := time.Duration(d.profile.Checkin.ClickWaitSeconds) * time.Second
 	interval := 1200 * time.Millisecond
 	if wait > 15*time.Second {
-		interval = 3 * time.Second
+		interval = 1500 * time.Millisecond
 	}
 	entrance := strings.TrimSpace(d.profile.Checkin.Entrance)
 	entered := entrance == ""

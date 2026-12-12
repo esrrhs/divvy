@@ -68,3 +68,26 @@ func TestMatchProcess(t *testing.T) {
 		t.Fatal(".exe suffix from Windows-style config should be tolerated")
 	}
 }
+
+func TestMatchMainExcludesHelpersAndUpdater(t *testing.T) {
+	names := []string{"Trae CN", "Trae", "trae"}
+	main := procEntry{PID: 1, Path: "/Applications/Trae CN.app/Contents/MacOS/Electron"}
+	if !matchMain(names, main) {
+		t.Fatal("main executable must count as running")
+	}
+	for _, p := range []string{
+		"/Applications/Trae CN.app/Contents/Frameworks/Trae CN Helper.app/Contents/MacOS/Trae CN Helper",
+		"/Applications/Trae CN.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler",
+		"/Applications/Trae CN.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt",
+	} {
+		e := procEntry{PID: 2, Path: p}
+		if matchMain(names, e) {
+			t.Fatalf("helper/updater must not count as running: %s", p)
+		}
+	}
+	// Helpers are still closed together with the app, except the updater.
+	helper := procEntry{PID: 3, Path: "/Applications/Trae CN.app/Contents/Frameworks/Trae CN Helper.app/Contents/MacOS/Trae CN Helper"}
+	if !matchProcess(names, helper) {
+		t.Fatal("helper should be stopped with the app")
+	}
+}

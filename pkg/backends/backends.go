@@ -210,6 +210,10 @@ type CheckinProfile struct {
 	// (a sidebar card or account-menu item). When set, the driver clicks it
 	// first and then looks for Pattern inside what opens.
 	Entrance string `json:"entrance,omitempty"`
+	// EntranceSelector is a CSS selector clicked before Entrance, for entry
+	// controls whose label is user-specific (e.g. an account/avatar button).
+	// CDP driver only.
+	EntranceSelector string `json:"entrance_selector,omitempty"`
 }
 
 // AppendNote joins a check-in note with a follow-up warning (for example an

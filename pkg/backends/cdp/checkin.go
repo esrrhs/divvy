@@ -82,18 +82,21 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	// Probe the debug page for a bounded window. Launchers that reject
 	// Chromium switches (some VS Code forks) exit at once; there is no point
 	// waiting the full budget for them, and a plain relaunch still lets the
-	// app record its daily check-in.
+	// app record its daily check-in. Cold starts on slow machines can take
+	// a minute, so the cap is generous.
 	probe := wait
-	if probe > 30*time.Second {
-		probe = 30 * time.Second
+	if probe > 60*time.Second {
+		probe = 60 * time.Second
 	}
 	launchedAt := time.Now()
 	deadline := launchedAt.Add(probe)
 	var pg page
+	var connected Target
 	for time.Now().Before(deadline) {
 		if target, ferr := d.findTarget(ctx); ferr == nil {
 			if p, _, derr := d.dial(ctx, target); derr == nil {
 				pg = p
+				connected = target
 				break
 			}
 		}
@@ -110,6 +113,9 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 		return d.checkinWithoutPage(ctx, res, restarted)
 	}
 	defer func() { _ = pg.Close() }()
+	if d.log != nil {
+		d.log.Info("checkin page connected", "profile", d.profile.Name, "title", connected.Title, "url", connected.URL)
+	}
 
 	if d.clickCheckin(ctx, pg) {
 		res.Clicked = true
@@ -182,33 +188,38 @@ func (d *Driver) clickCheckin(ctx context.Context, pg page) bool {
 	wait := time.Duration(d.profile.Checkin.ClickWaitSeconds) * time.Second
 	interval := 1200 * time.Millisecond
 	if wait > 15*time.Second {
-		interval = 3 * time.Second
+		interval = 1500 * time.Millisecond
 	}
 	entrance := strings.TrimSpace(d.profile.Checkin.Entrance)
+	selector := strings.TrimSpace(d.profile.Checkin.EntranceSelector)
 	entered := entrance == ""
+	opened := selector == ""
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		// Bound each probe: on a loaded machine a single evaluate can hang
 		// for minutes and would otherwise eat the whole check-in budget.
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		var ok bool
-		var err error
-		if !entered {
-			ok, err = pg.ClickText(probeCtx, entrance)
-			if err == nil && ok {
+		// The claim control may already be visible (auto-delivered banner).
+		if ok, err := pg.ClickText(probeCtx, pattern); err == nil && ok {
+			if d.log != nil {
+				d.log.Info("checkin clicked", "profile", d.profile.Name)
+			}
+			cancel()
+			return true
+		}
+		if !opened {
+			if ok, err := pg.Click(probeCtx, selector); err == nil && ok {
+				opened = true
+				if d.log != nil {
+					d.log.Info("checkin entrance selector clicked", "profile", d.profile.Name, "selector", selector)
+				}
+			}
+		} else if !entered {
+			if ok, err := pg.ClickText(probeCtx, entrance); err == nil && ok {
 				entered = true
 				if d.log != nil {
 					d.log.Info("checkin entrance opened", "profile", d.profile.Name)
 				}
-			}
-		} else {
-			ok, err = pg.ClickText(probeCtx, pattern)
-			if err == nil && ok {
-				if d.log != nil {
-					d.log.Info("checkin clicked", "profile", d.profile.Name)
-				}
-				cancel()
-				return true
 			}
 		}
 		cancel()

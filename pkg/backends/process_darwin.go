@@ -88,6 +88,20 @@ func matchProcess(names []string, e procEntry) bool {
 	return false
 }
 
+// matchMain reports whether the process is the app itself, not a helper,
+// crashpad handler or updater living inside the bundle. Counting those as
+// "running" makes StopProcesses fight respawning updater processes forever.
+func matchMain(names []string, e procEntry) bool {
+	// Only the outermost bundle's main executable counts; nested helper
+	// bundles have their own Contents/MacOS segment.
+	if i := strings.Index(e.Path, ".app/"); i >= 0 {
+		if !strings.HasPrefix(e.Path[i+len(".app/"):], "Contents/MacOS/") {
+			return false
+		}
+	}
+	return matchProcess(names, e)
+}
+
 func processTable() ([]procEntry, error) {
 	out, err := exec.Command("ps", "-axww", "-o", "pid=,comm=").Output()
 	if err != nil {
@@ -106,7 +120,7 @@ func ProcessRunning(names []string) (bool, error) {
 		return false, err
 	}
 	for _, e := range entries {
-		if matchProcess(names, e) {
+		if matchMain(names, e) {
 			return true, nil
 		}
 	}
@@ -123,7 +137,7 @@ func StopProcesses(names []string) error {
 	}
 	var pids []int
 	for _, e := range entries {
-		if matchProcess(names, e) {
+		if matchProcess(names, e) && !strings.Contains(e.Path, "Squirrel.framework") {
 			pids = append(pids, e.PID)
 		}
 	}
@@ -144,7 +158,7 @@ func StopProcesses(names []string) error {
 			entries, err := processTable()
 			if err == nil {
 				for _, e := range entries {
-					if matchProcess(names, e) {
+					if matchProcess(names, e) && !strings.Contains(e.Path, "Squirrel.framework") {
 						_ = syscall.Kill(e.PID, syscall.SIGKILL)
 					}
 				}
