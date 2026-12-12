@@ -149,6 +149,26 @@ func (a *axAutomation) ClickName(ctx context.Context, hwnd int64, namePattern st
 	return res.OK, nil
 }
 
+// ContentCount reports how many accessibility elements the window exposes;
+// a shell that failed to render its UI leaves an almost empty tree.
+func (a *axAutomation) ContentCount(ctx context.Context, hwnd int64) (int, error) {
+	pid, idx := decodeHwnd(hwnd)
+	if pid <= 0 || idx <= 0 {
+		return -1, fmt.Errorf("invalid window handle %d", hwnd)
+	}
+	out, err := a.run(ctx, "count", strconv.Itoa(pid), strconv.Itoa(idx))
+	if err != nil {
+		return -1, err
+	}
+	var res struct {
+		N int `json:"n"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return -1, fmt.Errorf("parse count result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	return res.N, nil
+}
+
 var errMacConversationUnsupported = fmt.Errorf("%w: macOS 的 GUI 驱动目前仅支持一键签到；对话驱动（读取文本树/输入/发送）暂只支持 Windows", backends.ErrUnavailable)
 
 func (a *axAutomation) Dump(context.Context, int64) (*Snapshot, error) {

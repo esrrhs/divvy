@@ -28,6 +28,9 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 			if win.Minimized {
 				_ = d.auto.Restore(ctx, win.Hwnd)
 			}
+			if rerr := d.ensureRendered(ctx, win); rerr != nil {
+				return res, rerr
+			}
 			res.Clicked = d.clickCheckin(ctx, win.Hwnd, req)
 			if res.Clicked {
 				res.Note = "已在运行，已点击签到"
@@ -90,6 +93,9 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	if win.Minimized {
 		_ = d.auto.Restore(ctx, win.Hwnd)
 	}
+	if rerr := d.ensureRendered(ctx, win); rerr != nil {
+		return res, rerr
+	}
 
 	if d.clickCheckin(ctx, win.Hwnd, req) {
 		res.Clicked = true
@@ -108,6 +114,28 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 		return res, ctx.Err()
 	}
 	return res, nil
+}
+
+// contentProber is implemented by platform layers that can count a window's
+// accessibility elements; a near-empty tree means the app failed to render
+// its UI at all, so clicking around would report a hollow success.
+type contentProber interface {
+	ContentCount(ctx context.Context, hwnd int64) (int, error)
+}
+
+func (d *Driver) ensureRendered(ctx context.Context, win Window) error {
+	prober, ok := d.auto.(contentProber)
+	if !ok {
+		return nil
+	}
+	n, err := prober.ContentCount(ctx, win.Hwnd)
+	if err != nil || n < 0 {
+		return nil
+	}
+	if n < 20 {
+		return fmt.Errorf("%w：%s 的窗口没有渲染出内容（辅助功能树仅 %d 个节点），本机可能无法运行该应用", backends.ErrUnavailable, d.profile.Name, n)
+	}
+	return nil
 }
 
 // clickCheckin polls for the configured check-in button; freshly opened apps

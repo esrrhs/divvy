@@ -32,13 +32,29 @@ function run(argv) {
       return JSON.stringify(restore(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
     case 'click-name':
       return JSON.stringify(clickName(se, parseInt(argv[1], 10), parseInt(argv[2], 10), argv[3]));
+    case 'count':
+      return JSON.stringify(contentCount(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
     default:
       throw new Error('unknown action: ' + action);
   }
 }
 
+// contentCount reports how many accessibility elements the window exposes.
+// A Chromium shell that failed to render its UI leaves an almost empty tree.
+function contentCount(se, pid, idx) {
+  const p = processByPid(se, pid);
+  try { p.attributes.byName('AXManualAccessibility').value = true; } catch (e) {}
+  try {
+    const elems = p.windows[idx - 1].entireContents();
+    return { n: elems.length };
+  } catch (e) {
+    return { n: -1, reason: e.message };
+  }
+}
+
 function processByPid(se, pid) {
-  return se.processes.byId(pid);
+  // System Events' process id is not the unix pid; match unixId explicitly.
+  return se.processes.whose({ unixId: pid })()[0];
 }
 
 function listWindows(se) {
