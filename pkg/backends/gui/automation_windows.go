@@ -226,23 +226,61 @@ func (a *psAutomation) Restore(_ context.Context, hwnd int64) error {
 }
 
 func (a *psAutomation) ClickName(ctx context.Context, hwnd int64, namePattern string) (bool, error) {
+	label, err := a.ClickNameLabel(ctx, hwnd, namePattern)
+	return label != "", err
+}
+
+// ClickNameLabel invokes the named control and returns its name. The label is
+// the evidence a check-in click actually reached a real control.
+func (a *psAutomation) ClickNameLabel(ctx context.Context, hwnd int64, namePattern string) (string, error) {
 	out, err := a.run(ctx, "click-name",
 		"-Hwnd", strconv.FormatInt(hwnd, 10),
 		"-NameRegex", namePattern)
 	if err != nil {
-		return false, err
+		return "", err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return "", fmt.Errorf("parse click-name result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return "", nil
+	}
+	return strings.TrimSpace(res.Name), nil
+}
+
+// Screenshot captures the window as PNG through PrintWindow with
+// PW_RENDERFULLCONTENT, which works for the Chromium surfaces the GUI driver
+// targets even when another window is in front.
+func (a *psAutomation) Screenshot(ctx context.Context, hwnd int64) ([]byte, error) {
+	f, err := os.CreateTemp("", "divvy-checkin-*.png")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	_ = f.Close()
+	defer func() { _ = os.Remove(path) }()
+	out, err := a.run(ctx, "screenshot",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-OutFile", path)
+	if err != nil {
+		return nil, err
 	}
 	var res struct {
 		OK     bool   `json:"ok"`
 		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
-		return false, fmt.Errorf("parse click-name result: %v (%s)", err, backends.Summarize(string(out), 200))
+		return nil, fmt.Errorf("parse screenshot result: %v (%s)", err, backends.Summarize(string(out), 200))
 	}
 	if !res.OK {
-		return false, nil
+		return nil, fmt.Errorf("screenshot: %s", res.Reason)
 	}
-	return true, nil
+	return os.ReadFile(path)
 }
 
 func (a *psAutomation) SetEdit(ctx context.Context, hwnd int64, namePattern, value string) (bool, error) {

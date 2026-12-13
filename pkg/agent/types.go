@@ -102,10 +102,27 @@ type CheckinResult struct {
 	// Already is set when the app was already open; such an app is never
 	// closed, so the user's working window stays untouched.
 	Already bool
+	// Unreachable reports that the app was already open but divvy could not
+	// drive it (no debug port, no window). Nothing was attempted, so this is
+	// a skip rather than a failed check-in.
+	Unreachable bool
 	// Launched reports that this run started the app.
 	Launched bool
 	// Clicked reports that a visible check-in button was clicked.
 	Clicked bool
+	// ClickedLabel is the label of the control that was clicked, so the
+	// result can show what exactly the run acted on.
+	ClickedLabel string
+	// Verified reports that the app confirmed the check-in after the click:
+	// the control disappeared or a success message showed up.
+	Verified bool
+	// Detail is one line of proof ("已点击「立即领取」，入口已消失"). It is
+	// shown next to the screenshot so a success can be checked at a glance.
+	Detail string
+	// Evidence is a PNG screenshot of the app taken after the click attempt.
+	// It is the proof a check-in actually happened, not just that a window
+	// was opened.
+	Evidence []byte
 	// Note is a short human-readable summary.
 	Note string
 }

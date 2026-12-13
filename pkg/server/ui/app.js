@@ -410,6 +410,8 @@
     pending: "待签到",
     running: "进行中…",
     ok: "已签到",
+    done: "今日已签到",
+    warn: "未确认",
     skipped: "跳过",
     failed: "失败",
   };
@@ -454,20 +456,33 @@
       .map((it) => {
         const label = CHECKIN_LABELS[it.status] || it.status;
         const msg = it.message && it.status !== "running" ? " · " + it.message : "";
+        let shot = "";
+        if (it.screenshot) {
+          // The evidence file is served behind the same token as every API.
+          const src = it.screenshot + (token ? "?token=" + encodeURIComponent(token) : "");
+          shot =
+            '<a class="checkin-shot" href="' + escapeAttr(src) + '" target="_blank" rel="noopener">' +
+            '<img src="' + escapeAttr(src) + '" alt="签到截图" loading="lazy">' +
+            "</a>";
+        }
         return (
           '<div class="checkin-row status-' + escapeAttr(it.status) + '">' +
           '<span class="name">' + escapeText(it.backend) + "</span>" +
           '<span class="state">' + escapeText(label + msg) + "</span>" +
+          shot +
           "</div>"
         );
       })
       .join("");
     const done = items.filter((it) => it.status === "ok").length;
+    const claimed = items.filter((it) => it.status === "done").length;
+    const warn = items.filter((it) => it.status === "warn").length;
     const skipped = items.filter((it) => it.status === "skipped").length;
     const failed = items.filter((it) => it.status === "failed").length;
+    const already = claimed ? "，今日已完成 " + claimed : "";
     els.checkinSummary.textContent = job.running
       ? "正在顺序签到…已完成 " + done + "/" + items.length
-      : "本次签到结束：成功 " + done + "，跳过 " + skipped + "，失败 " + failed;
+      : "本次签到结束：成功 " + done + already + "，未确认 " + warn + "，跳过 " + skipped + "，失败 " + failed;
     els.checkinStart.disabled = job.running;
     els.checkinStart.textContent = job.running ? "签到中…" : "再签一次";
   }

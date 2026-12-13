@@ -200,17 +200,10 @@ func (s *Server) resolveBackendSelection(ctx context.Context, raw string, fallba
 }
 
 func (s *Server) handleListBackends(w http.ResponseWriter, r *http.Request) {
-	// Agents that implement the optional check-in capability are marked so
-	// the UI can decide which ones the one-click check-in can start.
+	// Checkin marks agents whose profile declares a daily entry (registry
+	// decides that), so the UI never offers a plain chat app to the one-click
+	// check-in just because its driver type is capable.
 	infos := s.agents.List(r.Context())
-	for i := range infos {
-		if infos[i].Checkin {
-			continue
-		}
-		if ex, err := s.agents.Executor(infos[i].Name); err == nil {
-			_, infos[i].Checkin = ex.(agent.Checkiner)
-		}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"backends": infos,
 		"default":  s.defaultBackend,

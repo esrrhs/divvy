@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +115,18 @@ type automation interface {
 	SetEdit(ctx context.Context, hwnd int64, namePattern, value string) (bool, error)
 }
 
+// labelClicker is the optional part of automation that reports which control
+// it invoked; check-in uses the label as evidence.
+type labelClicker interface {
+	ClickNameLabel(ctx context.Context, hwnd int64, namePattern string) (string, error)
+}
+
+// windowShotter is the optional part of automation that captures a window as
+// PNG for check-in evidence.
+type windowShotter interface {
+	Screenshot(ctx context.Context, hwnd int64) ([]byte, error)
+}
+
 // Driver implements backends.Driver for one GUI app.
 type Driver struct {
 	profile backends.Profile
@@ -124,6 +137,8 @@ type Driver struct {
 	busy    *backends.Matcher
 
 	turnMu sync.Mutex
+	// log is the check-in run's logger; nil outside a check-in.
+	log *slog.Logger
 
 	stateMu       sync.Mutex
 	threadKey     string

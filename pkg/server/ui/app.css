@@ -105,8 +105,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .checkin-row .name { color: var(--title); min-width: 96px; }
 .checkin-row .state { margin-left: auto; text-align: right; font-size: 12px; color: var(--muted); word-break: break-word; }
 .checkin-row.status-ok .state { color: var(--ok); }
+.checkin-row.status-done .state { color: var(--ok); opacity: 0.85; }
+.checkin-row.status-warn .state { color: var(--warn); }
 .checkin-row.status-failed .state { color: var(--danger); }
 .checkin-row.status-running .state { color: var(--warn); }
+.checkin-shot { flex: 0 0 auto; margin-left: 8px; line-height: 0; }
+.checkin-shot img { max-height: 58px; max-width: 108px; border: 1px solid var(--border); border-radius: 6px; display: block; }
 @media (max-width: 800px) {
   #app { grid-template-columns: 1fr; }
   .sidebar { display: none; }

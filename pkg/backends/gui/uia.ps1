@@ -9,6 +9,7 @@ param(
   [double]$ClickY = -1,
   [string]$SubmitKeys = '{ENTER}',
   [string]$SendButtonRegex = '(?i)^(send|submit|send message|发送|发送消息|提交|提交消息)$',
+  [string]$OutFile = '',
   [int]$MaxNodes = 6000
 )
 
@@ -73,6 +74,7 @@ public static class DivvyNative {
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint flags);
 }
 "@
 
@@ -738,6 +740,86 @@ function Invoke-Probe {
   Write-Result ([pscustomobject]@{ hwnd = $Hwnd; input = $input; send_button = $btn })
 }
 
+function Test-BitmapFlat($bmp) {
+  # True when the bitmap is (nearly) one solid color, i.e. the capture missed
+  # the GPU-composited content instead of showing the app.
+  $w = $bmp.Width
+  $h = $bmp.Height
+  if ($w -lt 2 -or $h -lt 2) { return $true }
+  $min = 255
+  $max = 0
+  for ($i = 0; $i -lt 16; $i++) {
+    for ($j = 0; $j -lt 16; $j++) {
+      $x = [int]($w * ($i + 0.5) / 16)
+      $y = [int]($h * ($j + 0.5) / 16)
+      if ($x -ge $w) { $x = $w - 1 }
+      if ($y -ge $h) { $y = $h - 1 }
+      $c = $bmp.GetPixel($x, $y)
+      $lum = [int](0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B)
+      if ($lum -lt $min) { $min = $lum }
+      if ($lum -gt $max) { $max = $lum }
+    }
+  }
+  return (($max - $min) -lt 10)
+}
+
+function Invoke-Screenshot {
+  if ([string]::IsNullOrWhiteSpace($OutFile)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'OutFile is required' })
+    return
+  }
+  $root = Get-Root
+  $target = [IntPtr]$root.Current.NativeWindowHandle
+  if ($target -eq [IntPtr]::Zero) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no native handle' })
+    return
+  }
+  Add-Type -AssemblyName System.Drawing
+  $rect = New-Object DivvyNative+RECT
+  [void][DivvyNative]::GetWindowRect($target, [ref]$rect)
+  $w = $rect.Right - $rect.Left
+  $h = $rect.Bottom - $rect.Top
+  if ($w -le 0 -or $h -le 0) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no size' })
+    return
+  }
+  $bmp = New-Object System.Drawing.Bitmap($w, $h)
+  $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+  $hdc = $gfx.GetHdc()
+  $ok = $false
+  try {
+    # PW_RENDERFULLCONTENT (2) makes Chromium render off-screen content too.
+    $ok = [DivvyNative]::PrintWindow($target, $hdc, 2)
+  } finally {
+    $gfx.ReleaseHdc($hdc)
+    $gfx.Dispose()
+  }
+  $source = 'printwindow'
+  if ($ok -and (Test-BitmapFlat $bmp)) {
+    # GPU-composited Electron surfaces come back blank from PrintWindow. Fall
+    # back to a real screen grab of the window rect, which is what the user
+    # would see anyway.
+    $bmp.Dispose()
+    $bmp = $null
+    $ok = $false
+  }
+  if (-not $ok) {
+    if (-not (Ensure-Foreground)) {
+      Write-Result ([pscustomobject]@{ ok = $false; reason = 'window could not be captured or brought to front' })
+      return
+    }
+    Start-Sleep -Milliseconds 400
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $gfx.Dispose()
+    $source = 'screen'
+  }
+  $bmp.Save($OutFile, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  Write-Result ([pscustomobject]@{ ok = $true; path = $OutFile; width = $w; height = $h; source = $source })
+}
+
 try {
   switch ($Action) {
     'list' { Invoke-List }
@@ -749,6 +831,7 @@ try {
     'probe' { Invoke-Probe }
     'click-name' { Invoke-ClickName }
     'set-edit' { Invoke-SetEdit }
+    'screenshot' { Invoke-Screenshot }
     default { throw "unknown action: $Action" }
   }
 } catch {

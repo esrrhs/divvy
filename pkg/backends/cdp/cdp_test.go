@@ -27,6 +27,15 @@ type fakePage struct {
 	keys       []string
 	readyFalse int
 	closed     bool
+
+	// check-in seams
+	clickLabels []string
+	clickIdx    int
+	clickPoints [][2]float64
+	textMatches map[string]string
+	scanLabels  []string
+	shot        []byte
+	dots        []carouselDot
 }
 
 func (f *fakePage) Assistant(context.Context) (assistantSnap, error) {
@@ -120,6 +129,9 @@ func (f *fakePage) ClickSend(context.Context) (bool, error) {
 func (f *fakePage) Body(context.Context) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(f.body) == 0 {
+		return "", nil
+	}
 	i := f.bodyIdx
 	if i >= len(f.body) {
 		i = len(f.body) - 1
@@ -136,7 +148,50 @@ func (f *fakePage) RichReply(context.Context, string, string) (string, error) {
 
 func (f *fakePage) ClickText(context.Context, string) (bool, error) { return false, nil }
 
-func (f *fakePage) TextMatch(context.Context, string) (string, error) { return "", nil }
+func (f *fakePage) ClickTextHit(_ context.Context, _ string) (clickHit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.clickIdx >= len(f.clickLabels) {
+		return clickHit{}, nil
+	}
+	label := f.clickLabels[f.clickIdx]
+	f.clickIdx++
+	return clickHit{Label: label, X: 10, Y: 20}, nil
+}
+
+func (f *fakePage) ClickAt(_ context.Context, x, y float64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clickPoints = append(f.clickPoints, [2]float64{x, y})
+	return nil
+}
+
+func (f *fakePage) ScanText(context.Context, string, int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.scanLabels...), nil
+}
+
+func (f *fakePage) Dots(context.Context) ([]carouselDot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]carouselDot(nil), f.dots...), nil
+}
+
+func (f *fakePage) Screenshot(context.Context) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]byte(nil), f.shot...), nil
+}
+
+func (f *fakePage) TextMatch(_ context.Context, pattern string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.textMatches == nil {
+		return "", nil
+	}
+	return f.textMatches[pattern], nil
+}
 
 func (f *fakePage) FillInput(context.Context, string, string) (bool, error) { return false, nil }
 

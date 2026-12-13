@@ -7,6 +7,7 @@ package cdp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,22 @@ type chromeSnap struct {
 	Buttons []string `json:"buttons"`
 }
 
+// clickHit is the control a pattern matched: its label and its center in
+// viewport coordinates (for a real-mouse retry when a DOM click is ignored by
+// a web component).
+type clickHit struct {
+	Label string  `json:"label"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+}
+
+// carouselDot is one indicator of a floating card carousel, in viewport
+// coordinates.
+type carouselDot struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
 // page is the DOM surface the driver needs; tests use a fake.
 type page interface {
 	Assistant(ctx context.Context) (assistantSnap, error)
@@ -58,6 +75,20 @@ type page interface {
 	Body(ctx context.Context) (string, error)
 	RichReply(ctx context.Context, rootSel, widgetSel string) (string, error)
 	ClickText(ctx context.Context, pattern string) (bool, error)
+	// ClickTextHit clicks and reports the matched control (empty label when
+	// nothing matched), so callers can tell a real click from a silent no-op.
+	ClickTextHit(ctx context.Context, pattern string) (clickHit, error)
+	// ClickAt dispatches a real mouse click at viewport coordinates. It is
+	// the fallback for controls that ignore a synthetic DOM click.
+	ClickAt(ctx context.Context, x, y float64) error
+	// ScanText lists visible control labels matching a pattern.
+	ScanText(ctx context.Context, pattern string, limit int) ([]string, error)
+	// Dots locates the indicator dots of a floating card carousel. The cards
+	// behind them differ (daily reward vs. promo), so the check-in needs a
+	// way to flip through them.
+	Dots(ctx context.Context) ([]carouselDot, error)
+	// Screenshot captures the visible page as PNG (check-in evidence).
+	Screenshot(ctx context.Context) ([]byte, error)
 	TextMatch(ctx context.Context, pattern string) (string, error)
 	VisibleText(ctx context.Context, selector string) (string, error)
 	FillInput(ctx context.Context, selector, text string) (bool, error)
@@ -79,8 +110,22 @@ type Driver struct {
 	sessionTarget string
 	log           *slog.Logger
 
+	// launchMu guards lastExit, the reason the most recent launch ended. A
+	// bare "exited immediately" cannot be acted on; the exit status tells
+	// whether the app rejected the debug switch (9) or was denied access (5).
+	launchMu sync.Mutex
+	lastExit *launchExit
+
 	// connect is a test seam; New installs the real CDP connector.
 	connect func(ctx context.Context) (page, string, error)
+}
+
+// launchExit records how a launched app process ended.
+type launchExit struct {
+	Path   string
+	PID    int
+	Err    error
+	Exited time.Time
 }
 
 // New builds the driver.
@@ -317,7 +362,21 @@ func (d *Driver) launchWith(args []string) (bool, error) {
 			tried = append(tried, fmt.Sprintf("%s (%v)", path, err))
 			continue
 		}
-		go func() { _ = cmd.Wait() }()
+		pid := cmd.Process.Pid
+		startedAt := time.Now()
+		// Keep the exit reason: "the app exited at once" is useless without
+		// knowing whether it rejected the switch (exit 9) or crashed.
+		go func() {
+			werr := cmd.Wait()
+			d.launchMu.Lock()
+			d.lastExit = &launchExit{Path: path, PID: pid, Err: werr, Exited: time.Now()}
+			d.launchMu.Unlock()
+			if d.log != nil {
+				d.log.Info("launched app exited", "profile", d.profile.Name, "path", path,
+					"pid", pid, "after", time.Since(startedAt).Round(100*time.Millisecond).String(),
+					"error", werr)
+			}
+		}()
 		return true, nil
 	}
 	if len(tried) > 0 {
@@ -539,49 +598,237 @@ func (p *wsPage) Assistant(ctx context.Context) (assistantSnap, error) {
 	return snap, nil
 }
 
-func (p *wsPage) ClickText(ctx context.Context, pattern string) (bool, error) {
-	// Open shadow roots are scanned too: WorkBuddy renders its daily check-in
-	// bubble (and other chrome widgets) inside web components, where a plain
-	// document.querySelectorAll cannot see it.
-	expr := fmt.Sprintf(`(() => { try {
-  const re = new RegExp(%s);
-  const roots = [document];
+// visibleJS marks an element as genuinely on screen. offsetParent is not
+// enough: fixed-position widgets (WorkBuddy's daily-reward bubble floats at
+// the window edge) report a null offsetParent even while fully visible.
+const visibleJS = `const __vis = el => { try {
+  if (!el || !el.isConnected) return false;
+  const s = getComputedStyle(el);
+  if (!s || s.visibility === 'hidden' || s.display === 'none' || s.opacity === '0') return false;
+  const r = el.getBoundingClientRect();
+  if (r.width < 2 || r.height < 2) return false;
+  return r.bottom > 0 && r.right > 0;
+} catch (e) { return false; } };`
+
+// rootsJS collects the document plus every open shadow root: WorkBuddy
+// renders its daily check-in bubble (and other chrome widgets) inside web
+// components, where a plain document.querySelectorAll cannot see it.
+const rootsJS = `const roots = [document];
   for (let i = 0; i < roots.length; i++) {
     for (const el of roots[i].querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
     }
-  }
-  const visible = roots.flatMap(r => [...r.querySelectorAll('button,[role="button"],li,div,span,a')])
-    .filter(e => {
-      // offsetParent is null for position:fixed floating widgets (the daily
-      // claim bubble), so visibility is judged by the layout box instead.
-      const r = e.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim());
-    });
+  }`
+
+const clickableSel = `'button,[role="button"],a,li,div,span'`
+
+// labelJS resolves the text used to match a control. Icon buttons (MiniMax's
+// 用量 chip is 32x32 with only an aria-label) carry their text in
+// aria-label/title, not innerText, and were invisible to the old matcher.
+const labelJS = `const __label = el => { try {
+  const t = (el.innerText || '').trim();
+  if (t) return t;
+  const a = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || '')).trim();
+  return a || '';
+} catch (e) { return ''; } };`
+
+func (p *wsPage) ClickText(ctx context.Context, pattern string) (bool, error) {
+	hit, err := p.ClickTextHit(ctx, pattern)
+	return hit.Label != "", err
+}
+
+// ClickTextHit clicks the last visible control whose whole label matches the
+// pattern and reports it. An empty label means nothing matched, which lets
+// callers report "no check-in entry" instead of silently claiming success.
+func (p *wsPage) ClickTextHit(ctx context.Context, pattern string) (clickHit, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  %s
+  const re = new RegExp(%s);
+  const visible = roots.flatMap(r => [...r.querySelectorAll(%s)])
+    .filter(e => __vis(e) && __label(e).length <= 160 && re.test(__label(e)));
   const preferred = visible.filter(e => e.tagName === 'BUTTON' || e.getAttribute('role') === 'button');
   const target = preferred.length ? preferred[preferred.length - 1] : visible[visible.length - 1];
-  if (!target) return false;
+  if (!target) return null;
+  const label = __label(target);
+  try { target.scrollIntoView({ block: 'center' }); } catch (e) {}
   target.click();
-  return true;
-} catch (err) { return false; } })()`, q(pattern))
+  const r = target.getBoundingClientRect();
+  return { label: label, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+} catch (err) { return null; } })()`, visibleJS, rootsJS, labelJS, q(pattern), clickableSel)
 	raw, err := p.eval(ctx, expr)
 	if err != nil {
-		return false, err
+		return clickHit{}, err
 	}
-	var ok bool
-	if err := json.Unmarshal(raw, &ok); err != nil {
-		return false, err
+	var hit *clickHit
+	if err := json.Unmarshal(raw, &hit); err != nil {
+		return clickHit{}, err
 	}
-	return ok, nil
+	if hit == nil {
+		return clickHit{}, nil
+	}
+	hit.Label = strings.TrimSpace(hit.Label)
+	return *hit, nil
+}
+
+// ClickAt dispatches a real mouse press/release at viewport coordinates: web
+// components that only react to pointer events ignore element.click().
+func (p *wsPage) ClickAt(ctx context.Context, x, y float64) error {
+	press := map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1, "buttons": 1}
+	release := map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1, "buttons": 0}
+	if _, err := p.call(ctx, "Input.dispatchMouseEvent", press); err != nil {
+		return err
+	}
+	_, err := p.call(ctx, "Input.dispatchMouseEvent", release)
+	return err
+}
+
+// ScanText lists visible control labels matching pattern. Labels are capped
+// at 30 chars and sorted shortest-first: a card or sidebar container whose
+// innerText merely mentions the word is not useful diagnostics, while a
+// button labelled exactly 签到 is.
+func (p *wsPage) ScanText(ctx context.Context, pattern string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 6
+	}
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  %s
+  const re = new RegExp(%s);
+  const out = [];
+  for (const r of roots) {
+    for (const e of r.querySelectorAll(%s)) {
+      if (!__vis(e)) continue;
+      const t = __label(e);
+      if (!t || t.length > 30 || !re.test(t)) continue;
+      if (out.indexOf(t) >= 0) continue;
+      out.push(t);
+    }
+  }
+  out.sort((a, b) => a.length - b.length);
+  return out.slice(0, %d);
+} catch (err) { return []; } })()`, visibleJS, rootsJS, labelJS, q(pattern), clickableSel, limit)
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return nil, err
+	}
+	var labels []string
+	if err := json.Unmarshal(raw, &labels); err != nil {
+		return nil, err
+	}
+	return labels, nil
+}
+
+// Dots finds the indicator dots of a floating card carousel: tiny, roughly
+// square elements sitting inside a fixed-position overlay. WorkBuddy keeps
+// its daily reward on one card of a four-card bubble and reopens on whichever
+// card was shown last, so "card on screen is a promo" is the normal case
+// rather than a missing reward.
+//
+// Scroller dots (the 精选案例 carousel inside the page) are excluded by
+// requiring a fixed-position ancestor, and a lone small element (a decorative
+// icon inside the card, a close button) is excluded by requiring a row of
+// equally sized siblings at the same height: pressing the card's body would
+// navigate to the promo page and lose the bubble.
+func (p *wsPage) Dots(ctx context.Context) ([]carouselDot, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  const cands = [];
+  for (const r of roots) {
+    for (const el of r.querySelectorAll('*')) {
+      if (!__vis(el)) continue;
+      const b = el.getBoundingClientRect();
+      if (b.width < 3 || b.width > 18 || b.height < 3 || b.height > 18) continue;
+      if (Math.abs(b.width - b.height) > 4) continue;
+      let n = el, fixed = false;
+      while (n) {
+        const cs = getComputedStyle(n);
+        if (cs && cs.position === 'fixed') { fixed = true; break; }
+        n = n.parentElement || (n.getRootNode && n.getRootNode().host);
+        if (n === document.documentElement) break;
+      }
+      if (!fixed) continue;
+      const parent = el.parentElement || (el.getRootNode && el.getRootNode().host);
+      if (!parent) continue;
+      cands.push({ parent: parent, w: b.width, h: b.height, x: b.left + b.width / 2, y: b.top + b.height / 2 });
+    }
+  }
+  // Keep only rows: a parent holding three or more same-sized siblings at the
+  // same height. That is what an indicator strip looks like, and it is what
+  // keeps a random icon from being pressed.
+  const groups = new Map();
+  for (const c of cands) {
+    const row = groups.get(c.parent) || [];
+    row.push(c);
+    groups.set(c.parent, row);
+  }
+  const dots = [];
+  for (const row of groups.values()) {
+    const same = row.filter(c => Math.abs(c.y - row[0].y) < 4 && Math.abs(c.w - row[0].w) < 3);
+    if (same.length < 2) continue;
+    same.sort((a, b) => a.x - b.x);
+    for (const c of same) dots.push({ x: c.x, y: c.y });
+  }
+  dots.sort((a, b) => (Math.abs(a.y - b.y) < 6 ? a.x - b.x : a.y - b.y));
+  return dots.slice(0, 8);
+} catch (err) { return []; } })()`, visibleJS, rootsJS)
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return nil, err
+	}
+	var dots []carouselDot
+	if err := json.Unmarshal(raw, &dots); err != nil {
+		return nil, err
+	}
+	return dots, nil
+}
+
+// Screenshot captures the visible page as PNG: the evidence attached to a
+// check-in result.
+func (p *wsPage) Screenshot(ctx context.Context) ([]byte, error) {
+	res, err := p.call(ctx, "Page.captureScreenshot", map[string]any{
+		"format":      "png",
+		"fromSurface": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return nil, err
+	}
+	if out.Data == "" {
+		return nil, errors.New("cdp screenshot: empty data")
+	}
+	png, err := base64.StdEncoding.DecodeString(out.Data)
+	if err != nil {
+		return nil, fmt.Errorf("decode screenshot: %w", err)
+	}
+	return png, nil
 }
 
 func (p *wsPage) TextMatch(ctx context.Context, pattern string) (string, error) {
-	expr := fmt.Sprintf(`(() => {
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  %s
   const re = new RegExp(%s);
-  const els = [...document.querySelectorAll('button,[role="button"],li,div,span,a')]
-    .filter(e => e.offsetParent !== null && ((e.innerText || '').trim().length <= 160) && re.test((e.innerText || '').trim()));
-  return els.length ? (els[els.length - 1].innerText || '').trim() : '';
-})()`, q(pattern))
+  let last = '';
+  for (const r of roots) {
+    for (const e of r.querySelectorAll(%s)) {
+      if (!__vis(e)) continue;
+      const t = __label(e);
+      if (!t || t.length > 160 || !re.test(t)) continue;
+      last = t;
+    }
+  }
+  return last;
+} catch (err) { return ''; } })()`, visibleJS, rootsJS, labelJS, q(pattern), clickableSel)
 	raw, err := p.eval(ctx, expr)
 	if err != nil {
 		return "", err
@@ -808,12 +1055,20 @@ func (p *wsPage) Chrome(ctx context.Context) (chromeSnap, error) {
 }
 
 func (p *wsPage) Click(ctx context.Context, selector string) (bool, error) {
-	expr := fmt.Sprintf(`(() => {
-  const b = [...document.querySelectorAll(%s)].find(e => e.offsetParent !== null && !e.disabled);
-  if (!b) return false;
+	// Same visibility rule as the label matcher: fixed-position chrome
+	// (sidebars, floating bubbles) has a null offsetParent, and panels are
+	// often portalled into a shadow root.
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  const hit = roots.flatMap(r => [...r.querySelectorAll(%s)])
+    .filter(e => __vis(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+  if (!hit.length) return false;
+  const b = hit[hit.length - 1];
+  try { b.scrollIntoView({ block: 'center' }); } catch (e) {}
   b.click();
   return true;
-})()`, q(selector))
+} catch (err) { return false; } })()`, visibleJS, rootsJS, q(selector))
 	raw, err := p.eval(ctx, expr)
 	if err != nil {
 		return false, err

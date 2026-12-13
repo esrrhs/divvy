@@ -168,7 +168,7 @@ func (r *Registry) List(ctx context.Context) []agent.Info {
 			info.Available = false
 			info.Reason = err.Error()
 		} else {
-			if _, ok := d.(agent.Checkiner); ok {
+			if _, ok := d.(agent.Checkiner); ok && CanCheckin(p) {
 				info.Checkin = true
 			}
 			if err := d.Available(ctx); err != nil {
@@ -242,6 +242,15 @@ func DefaultProfiles() []Profile {
 			ProcessNames: []string{"WorkBuddy-app", "WorkBuddy", "Work Buddy", "workbuddy"},
 			WindowTitle:  `(?i)work\s*buddy`,
 			Launch: []string{
+				// The Electron binary first: the top-level WorkBuddy.exe is a
+				// stub that swallows --remote-debugging-port (the CDP port then
+				// never opens and the check-in can only see a launch). The real
+				// binary lives under versions\<ver>\, so the version segment is
+				// a wildcard.
+				`D:\Program Files\wb\WorkBuddy\versions\*\WorkBuddy-app.exe`,
+				`%PROGRAMFILES%\wb\WorkBuddy\versions\*\WorkBuddy-app.exe`,
+				`%PROGRAMFILES%\WorkBuddy\versions\*\WorkBuddy-app.exe`,
+				`%LOCALAPPDATA%\Programs\WorkBuddy\versions\*\WorkBuddy-app.exe`,
 				`D:\Program Files\wb\WorkBuddy\WorkBuddy.exe`,
 				`%PROGRAMFILES%\WorkBuddy\WorkBuddy.exe`,
 				`%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe`,
@@ -267,10 +276,30 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
-			// The daily reward bubble labels its claim button 立即领取 rather
-			// than 签到, and it pops up ~80s after launch then auto-hides, so
-			// the click poll has to outlast that delay.
-			Checkin: CheckinProfile{Pattern: `^(立即领取|领取奖励|领取今日|签到|打卡)$`, HoldSeconds: 6, ClickWaitSeconds: 150},
+			// The daily reward bubble is fixed-position, mounts a few seconds
+			// after the page attaches, and is slow to show on a cold start;
+			// it gets a wider poll window and a longer hold than the others.
+			// After a successful claim the button turns into a 待领取/已领取
+			// state, so that copy must stay out of the click pattern (it is a
+			// status chip, not a button) and is counted as a confirmation
+			// instead.
+			Checkin: CheckinProfile{
+				Enabled: true,
+				Pattern: `^(立即领取|领取奖励|领取今日|每日领取|签到|打卡)$`,
+				// 待领取 is deliberately not "done": it reads as "awaiting a
+				// claim", and skipping a real reward is worse than reporting
+				// an unconfirmed click with a screenshot.
+				// The bubble pops up tens of seconds after launch and
+				// auto-hides again, so the poll has to outlast that delay.
+				Done:        `(今日已领取|已领取|今日已签到|签到成功|领取成功)`,
+				WaitSeconds: 120,
+				HoldSeconds: 8,
+				// The bubble is a card carousel: the daily reward shares it
+				// with promo cards (成长计划做任务赢好礼 → 立即前往) and the
+				// app reopens on whichever card was last shown, so the reward
+				// is regularly not the card on screen.
+				Carousel: true,
+			},
 		},
 		{
 			Name:         "trae",
@@ -307,15 +336,22 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
-			// The daily check-in banner (立即签到/签到) is delivered once per day
-			// several minutes after the first launch; the reliable path is the
-			// account menu: avatar button → 每日签到 → banner 签到 button.
+			// Trae hides the daily reward behind the account menu (bottom
+			// left avatar) → 每日签到 → a sidebar card whose button is 签到.
+			// The avatar has no stable label (it shows the user name), so the
+			// opening step is a CSS selector and the rest are labels. The
+			// banner is delivered once per day, minutes after the first
+			// launch, so the poll has to be generous.
 			Checkin: CheckinProfile{
-				Pattern:          `^(立即签到|签到|领取|立即领取|打卡)$`,
-				Entrance:         `^每日签到$`,
-				EntranceSelector: `button[class*="accountTrigger"]`,
-				HoldSeconds:      6,
-				ClickWaitSeconds: 60,
+				Enabled: true,
+				Steps: []string{
+					`css=button[class*="accountTrigger"]`,
+					`^每日签到$`,
+				},
+				Pattern:     `^(立即签到|签到|领取|立即领取|打卡|签到\s*签到)$`,
+				Done:        `(已领取|今日已签到|明天再来)`,
+				WaitSeconds: 60,
+				HoldSeconds: 6,
 			},
 		},
 		{
@@ -348,6 +384,15 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
+			// DuMate puts a 每日签到领积分 card in the home sidebar whose
+			// button is 立即签到, so no navigation step is needed.
+			Checkin: CheckinProfile{
+				Enabled:     true,
+				Pattern:     `^(立即签到|签到|领取今日|领取奖励)$`,
+				Done:        `(今日已签到|已签到|明日再来|明天再来)`,
+				WaitSeconds: 25,
+				HoldSeconds: 6,
+			},
 		},
 		{
 			Name:         "minimax",
@@ -383,13 +428,18 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
-			// The usage-ring button opens a popover whose check-in section
-			// claims via 签到得 N; without opening it nothing is clickable.
+			// MiniMax usually opens its 每日签到 popover by itself right after
+			// launch, and its claim button reads 签到得 400. When it does not,
+			// the usage ring opens the popover that holds the same section —
+			// that step only runs while no entry is visible, so an open
+			// popover is never toggled shut.
 			Checkin: CheckinProfile{
-				Pattern:          `^(签到得\s*\d+|立即签到|签到|领取|立即领取|打卡)$`,
-				EntranceSelector: `button[data-testid="sidebar-usage-ring"]`,
-				HoldSeconds:      6,
-				ClickWaitSeconds: 30,
+				Enabled:     true,
+				Steps:       []string{`css=button[data-testid="sidebar-usage-ring"]`},
+				Pattern:     `^(签到得\s*\d+|立即签到|签到|领取|立即领取|打卡)$`,
+				Done:        `(今日已签到|已签到|明天再来)`,
+				WaitSeconds: 30,
+				HoldSeconds: 6,
 			},
 		},
 		{
@@ -412,7 +462,11 @@ func DefaultProfiles() []Profile {
 }
 
 // ExpandPath expands %VAR% (Windows habit) and $VAR/${VAR} in a configured
-// executable path.
+// executable path. A wildcard segment is resolved to its newest match:
+// WorkBuddy keeps the real Electron binary under versions\<ver>\ and ships a
+// stub launcher on top that drops Chromium switches, so the version directory
+// has to be found at runtime instead of being hard-coded (an update moved
+// 5.12.3 to 5.13.1 and every workbuddy check-in stopped being able to attach).
 func ExpandPath(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -425,7 +479,16 @@ func ExpandPath(raw string) string {
 		}
 		return m
 	})
-	return os.ExpandEnv(raw)
+	raw = os.ExpandEnv(raw)
+	if !strings.ContainsAny(raw, "*?[") {
+		return raw
+	}
+	matches, err := filepath.Glob(raw)
+	if err != nil || len(matches) == 0 {
+		return raw
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+	return matches[0]
 }
 
 var winEnvRe = regexp.MustCompile(`%[^%]+%`)
@@ -485,11 +548,17 @@ func MergeProfiles(base, overrides []Profile) []Profile {
 		out = append(out, p)
 	}
 	for _, p := range overrides {
-		p = p.Normalize()
-		if i, ok := index[p.Name]; ok {
+		// Merge the raw override: Normalize fills empty fields with defaults
+		// (Kind becomes "gui", Input/Timing get populated), which would make a
+		// partial override look explicit and clobber the base profile. A
+		// backends.json entry that only changes launch must keep the base kind
+		// — otherwise a CDP app silently turns into a GUI app.
+		name := strings.ToLower(strings.TrimSpace(p.Name))
+		if i, ok := index[name]; ok {
 			out[i] = mergeProfile(out[i], p)
 			continue
 		}
+		p = p.Normalize()
 		index[p.Name] = len(out)
 		out = append(out, p)
 	}
@@ -532,11 +601,26 @@ func mergeProfile(base, over Profile) Profile {
 	if len(over.Quota.Patterns) > 0 {
 		merged.Quota = over.Quota
 	}
-	if strings.TrimSpace(over.Checkin.Pattern) != "" || over.Checkin.HoldSeconds > 0 || over.Checkin.ClickWaitSeconds > 0 || strings.TrimSpace(over.Checkin.Entrance) != "" || strings.TrimSpace(over.Checkin.EntranceSelector) != "" {
-		if strings.TrimSpace(over.Checkin.Pattern) == "" {
-			over.Checkin.Pattern = merged.Checkin.Pattern
+	// A check-in override is written field by field: adding only steps (or
+	// only a pattern) must not drop the rest of the shipped flow.
+	if ck := over.Checkin.FoldAliases(); ck.Enabled || ck.Carousel || strings.TrimSpace(ck.Pattern) != "" ||
+		ck.HoldSeconds > 0 || ck.WaitSeconds > 0 || len(ck.Steps) > 0 || strings.TrimSpace(ck.Done) != "" {
+		if !ck.Enabled {
+			ck.Enabled = merged.Checkin.Enabled
 		}
-		merged.Checkin = over.Checkin
+		if !ck.Carousel {
+			ck.Carousel = merged.Checkin.Carousel
+		}
+		if strings.TrimSpace(ck.Pattern) == "" {
+			ck.Pattern = merged.Checkin.Pattern
+		}
+		if len(ck.Steps) == 0 {
+			ck.Steps = merged.Checkin.Steps
+		}
+		if strings.TrimSpace(ck.Done) == "" {
+			ck.Done = merged.Checkin.Done
+		}
+		merged.Checkin = ck
 	}
 	return merged.Normalize()
 }

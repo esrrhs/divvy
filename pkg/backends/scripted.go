@@ -90,7 +90,13 @@ func (s *Scripted) Checkin(_ context.Context, req CheckinRequest) (CheckinResult
 	}
 	res := s.checkinReply
 	if !res.Already && !res.Launched && !res.Clicked && res.Note == "" {
+		// The zero value is the scripted happy path: a launch, a click on
+		// the daily entry, and an app that confirms it.
 		res.Launched = true
+		res.Clicked = true
+		res.ClickedLabel = "签到"
+		res.Verified = true
+		res.Detail = "已点击「签到」，入口已消失"
 		res.Note = "scripted checkin"
 	}
 	return res, nil

@@ -29,6 +29,18 @@ func TestProfileNormalizeDefaults(t *testing.T) {
 	}
 }
 
+// Only apps that declare a daily reward are offered to the one-click
+// check-in: every driver type supports the flow, so a chat app without a
+// reward would otherwise show up as a failure.
+func TestDefaultProfilesOnlyEnableCheckinWhereDeclared(t *testing.T) {
+	want := map[string]bool{"workbuddy": true, "trae": true, "dumate": true, "minimax": true}
+	for _, p := range DefaultProfiles() {
+		if got := CanCheckin(p); got != want[p.Name] {
+			t.Fatalf("%s checkin = %v, want %v", p.Name, got, want[p.Name])
+		}
+	}
+}
+
 func TestMergeProfilesKeepsBaseDefaults(t *testing.T) {
 	base := DefaultProfiles()
 	over := []Profile{{Name: "qoder", WindowTitle: `(?i)qoder preview`, Timing: TimingProfile{SettleSeconds: 12}}}
@@ -50,6 +62,33 @@ func TestMergeProfilesKeepsBaseDefaults(t *testing.T) {
 	}
 	if got.Input.Strategy != "auto" || got.Output.MaxChars != 20000 {
 		t.Fatalf("normalize defaults lost: %+v", got)
+	}
+}
+
+// A backends.json entry that changes one field must not rewrite the rest: the
+// override is raw until it is merged, so an omitted kind keeps the base kind.
+// Normalizing first used to fill Kind with "gui" and turn a CDP app into a GUI
+// app (which then waited a minute for a window that never came).
+func TestMergeProfilesKeepsBaseKindForPartialOverride(t *testing.T) {
+	over := []Profile{{Name: "workbuddy", Launch: []string{`C:\tools\WorkBuddy-app.exe`}}}
+	merged := MergeProfiles(DefaultProfiles(), over)
+	var got Profile
+	for _, p := range merged {
+		if p.Name == "workbuddy" {
+			got = p
+		}
+	}
+	if got.Kind != "cdp" {
+		t.Fatalf("kind = %q, want cdp", got.Kind)
+	}
+	if got.CDP.Port != 9223 || got.CDP.Composer == "" {
+		t.Fatalf("cdp profile lost: %+v", got.CDP)
+	}
+	if len(got.Launch) != 1 || got.Launch[0] != `C:\tools\WorkBuddy-app.exe` {
+		t.Fatalf("launch override lost: %v", got.Launch)
+	}
+	if got.Checkin.WaitSeconds <= 0 || got.Checkin.Pattern == "" || !got.Checkin.Carousel {
+		t.Fatalf("checkin profile lost: %+v", got.Checkin)
 	}
 }
 

@@ -52,9 +52,15 @@ type Server struct {
 // Option customizes a Server.
 type Option func(*Server)
 
-// WithToken pins the startup token instead of generating one (tests).
+// WithToken pins the startup token instead of generating one, for tests and
+// for scripted use (-token). Anything shorter than minTokenLen is ignored, so
+// a typo cannot silently weaken the token guard.
 func WithToken(token string) Option {
-	return func(s *Server) { s.token = token }
+	return func(s *Server) {
+		if len(token) >= minTokenLen {
+			s.token = token
+		}
+	}
 }
 
 // WithStatic serves built frontend assets instead of the embedded UI.
@@ -123,6 +129,9 @@ func (s *Server) Token() string { return s.token }
 // Addr returns the listening address after Start.
 func (s *Server) Addr() string { return s.addr }
 
+// minTokenLen is the shortest pinned token WithToken accepts.
+const minTokenLen = 8
+
 func generateToken() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -151,6 +160,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/directories", s.handleEnsureDirectory)
 	mux.HandleFunc("POST /api/checkin", s.handleStartCheckin)
 	mux.HandleFunc("GET /api/checkin", s.handleGetCheckin)
+	mux.HandleFunc("GET /api/checkin/evidence/{name}", s.handleCheckinEvidence)
 	mux.HandleFunc("/", s.handleStatic)
 	return s.hostGuard(s.tokenGuard(s.logRequests(s.recoverPanics(mux))))
 }

@@ -57,6 +57,7 @@ func run(args []string) error {
 	noOpen := fs.Bool("no-open", false, "只跑本地服务/API，不创建任何窗口")
 	web := fs.Bool("web", false, "用系统默认浏览器打开 UI（不创建桌面窗口）")
 	webviewDebug := fs.Bool("webview-debug", false, "打开 WebView2 调试工具（开发用）")
+	uiToken := fs.String("token", "", "固定 UI 访问 token（脚本/自动化用；默认每次随机生成）")
 	logLevel := fs.String("log-level", "info", "日志级别：debug / info / warn / error")
 	backend := fs.String("backend", "", "新对话的默认执行者（auto / qoder / workbuddy / trae / dumate / minimax / backends.json 里的名字）")
 	fallback := fs.String("backend-fallback", "", "额度用尽时按顺序切换的执行者，逗号分隔")
@@ -146,6 +147,9 @@ func run(args []string) error {
 		server.WithWorkdir(wd),
 		server.WithAgents(reg, *backend, splitList(*fallback)),
 		server.WithLogger(logger),
+	}
+	if t := strings.TrimSpace(*uiToken); t != "" {
+		opts = append(opts, server.WithToken(t))
 	}
 	srv, err := server.New(*datadir, opts...)
 	if err != nil {

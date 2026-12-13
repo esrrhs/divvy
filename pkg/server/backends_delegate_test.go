@@ -73,7 +73,13 @@ func scriptedRegistry(drivers map[string]*backends.Scripted) *backends.Registry 
 	sort.Strings(names)
 	profiles := make([]backends.Profile, 0, len(names))
 	for _, name := range names {
-		profiles = append(profiles, backends.Profile{Name: name, Kind: "fake"})
+		// A check-in entry has to be declared, exactly like a real app: the
+		// driver type alone no longer advertises the capability.
+		profiles = append(profiles, backends.Profile{
+			Name:    name,
+			Kind:    "fake",
+			Checkin: backends.CheckinProfile{Enabled: true},
+		})
 	}
 	return backends.NewRegistry(profiles, map[string]backends.Factory{
 		"fake": func(p backends.Profile) (backends.Driver, error) {

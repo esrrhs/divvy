@@ -6,7 +6,9 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,17 +42,46 @@ type processEntry struct {
 // execTasklist runs the snapshot command. Its comma-separated output is what
 // every caller here parses.
 func execTasklist() (string, error) {
-	out, err := exec.Command("tasklist", "/FO", "CSV", "/NH").Output()
+	// Absolute path: a GUI launcher can run with a PATH that has been trimmed
+	// or shadowed, and then the bare name resolves to nothing or to a stub.
+	out, err := exec.Command(systemExe("tasklist"), "/FO", "CSV", "/NH").Output()
 	if err != nil {
-		return "", err
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
+				return "", fmt.Errorf("tasklist：%w（%s）", err, msg)
+			}
+		}
+		return "", fmt.Errorf("tasklist：%w", err)
 	}
 	return string(out), nil
 }
 
+// systemExe resolves a Windows utility by absolute path so a restricted PATH
+// cannot shadow it.
+func systemExe(name string) string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	p := filepath.Join(root, "System32", name+".exe")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	return name
+}
+
 // listProcesses snapshots the running images and their PIDs.
 func listProcesses() ([]processEntry, error) {
+	entries, nerr := listProcessesNative()
+	if nerr == nil && len(entries) > 0 {
+		return entries, nil
+	}
 	out, err := execTasklist()
 	if err != nil {
+		if nerr != nil {
+			return nil, fmt.Errorf("枚举进程失败：%v；tasklist 同样失败：%w", nerr, err)
+		}
 		return nil, err
 	}
 	return parseTasklist(out)
@@ -161,7 +192,7 @@ func StopProcesses(names []string) error {
 		// taskkill also ends the children that do not share the image name
 		// (GPU/renderer/repair helpers). Errors are ignored: the loop below
 		// decides whether the app actually went away.
-		_ = exec.Command("taskkill", "/F", "/T", "/IM", image+".exe").Run()
+		_ = exec.Command(systemExe("taskkill"), "/F", "/T", "/IM", image+".exe").Run()
 	}
 
 	deadline := time.Now().Add(stopProcessWait)

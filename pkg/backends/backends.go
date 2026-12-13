@@ -197,24 +197,94 @@ type QuotaProfile struct {
 // opened, a visible check-in control (if any) is clicked, and the app is
 // closed again. Apps that are already running are never closed.
 type CheckinProfile struct {
+	// Enabled declares that this app really has a daily reward. The drivers
+	// support the check-in flow for every app of their kind, so without this
+	// flag a plain chat window would be offered to the one-click check-in and
+	// only ever report "no entry found".
+	Enabled bool `json:"enabled,omitempty"`
 	// Pattern matches the visible check-in control's whole label. The
 	// default covers the common 签到/打卡/领取 labels plus English variants.
 	Pattern string `json:"pattern,omitempty"`
+	// Steps open the panel that holds the check-in control, in order:
+	// profile menu → 每日签到 → the 签到 button, or 积分 → 签到得 N. A step
+	// is only pressed while Pattern is not visible yet, so an app that shows
+	// its daily panel on launch needs no step at all and an already open
+	// panel is never toggled shut. Each step is optional: missing copy is
+	// skipped. A step starting with "css=" is a CSS selector (CDP only);
+	// anything else matches the control's label like Pattern does.
+	Steps []string `json:"steps,omitempty"`
+	// Done matches copy that means today's reward was already claimed, so a
+	// second run reports 今日已签到 instead of "entry not found".
+	Done string `json:"done,omitempty"`
+	// WaitSeconds is how long the entry is polled for after the app opens.
+	// Zero means the driver default (20s). Slow-starting apps that mount
+	// their daily bubble late can raise it.
+	WaitSeconds int `json:"wait_seconds,omitempty"`
 	// HoldSeconds keeps the app open after it becomes ready so the app can
 	// record the check-in before it is closed.
 	HoldSeconds int `json:"hold_seconds,omitempty"`
-	// ClickWaitSeconds bounds polling for the check-in control. Some apps
-	// show their daily-reward bubble a minute or more after launch.
+	// Carousel declares that the entry lives in a floating card carousel
+	// (WorkBuddy's bubble cycles between the daily reward and promo cards),
+	// so a card that is not the entry is not a missing entry: the indicator
+	// dots are pressed until the reward card comes up.
+	Carousel bool `json:"carousel,omitempty"`
+	// ClickWaitSeconds is the alias of WaitSeconds used by the profile format
+	// documented upstream: some apps deliver their reward bubble a minute or
+	// more after launch. FoldAliases keeps the two in sync.
 	ClickWaitSeconds int `json:"click_wait_seconds,omitempty"`
-	// Entrance optionally matches a control that opens the check-in surface
-	// (a sidebar card or account-menu item). When set, the driver clicks it
-	// first and then looks for Pattern inside what opens.
-	Entrance string `json:"entrance,omitempty"`
-	// EntranceSelector is a CSS selector clicked before Entrance, for entry
-	// controls whose label is user-specific (e.g. an account/avatar button).
-	// CDP driver only.
+	// Entrance / EntranceSelector are the single-opening-step spelling of
+	// Steps: a control whose label is matched, and a CSS selector pressed
+	// before it for entrances with a user-specific label (the avatar).
+	Entrance         string `json:"entrance,omitempty"`
 	EntranceSelector string `json:"entrance_selector,omitempty"`
 }
+
+// FoldAliases maps the single-entrance spellings (entrance,
+// entrance_selector, click_wait_seconds) onto the canonical fields, so a
+// profile written in either form drives one flow.
+func (c CheckinProfile) FoldAliases() CheckinProfile {
+	if len(c.Steps) == 0 {
+		if sel := strings.TrimSpace(c.EntranceSelector); sel != "" {
+			c.Steps = append(c.Steps, "css="+sel)
+		}
+		if label := strings.TrimSpace(c.Entrance); label != "" {
+			c.Steps = append(c.Steps, label)
+		}
+	}
+	if c.WaitSeconds <= 0 && c.ClickWaitSeconds > 0 {
+		c.WaitSeconds = c.ClickWaitSeconds
+	}
+	return c
+}
+
+// CanCheckin reports whether a profile declares a daily check-in entry. Every
+// driver of a kind implements the check-in capability, but only apps whose
+// profile names an entry have a reward to collect: driving a plain chat app
+// through the flow only produces a failure that looks like a bug.
+func CanCheckin(p Profile) bool {
+	return p.Checkin.Enabled
+}
+
+// CheckinSuccessHint matches confirmation copy a check-in app shows after the// click (toast, banner, updated counter). It is the shared proof signal for
+// both drivers: a check-in is only reported as verified when this matches or
+// the clicked control disappears.
+const CheckinSuccessHint = `(签到成功|领取成功|签到领|已签到|已领取|已打卡|今日已领|明天再来|明日再来|积分\s*[+＋]\s*\d+|签到\s*\+\s*\d+)`
+
+// CheckinPendingHint matches the in-flight state an app shows while the claim
+// is still being submitted ("领取中…"). While that copy is on screen the entry
+// has not disappeared, it only changed shape: it must not be read as
+// confirmation, and the app must stay open until it resolves.
+const CheckinPendingHint = `(领取中|签到中|提交中|处理中|发放中)`
+
+// CheckinDoneHint matches copy an app shows when today's reward is already
+// claimed (the entry is gone and a status chip is left behind). Without it a
+// second run of the same day looks like a failed check-in.
+const CheckinDoneHint = `(今日已签到|今日已领取|已签到|已领取|已打卡|今日已领|明天再来|明日再来|该设备今日已参与签到|今日签到已完成)`
+
+// CheckinNearHint finds controls related to the daily check-in. It is used
+// only for diagnostics: when no entry matches, the near misses are reported so
+// the user can see what the app actually displayed.
+const CheckinNearHint = `(签|领|打卡|奖励|每日|福利)`
 
 // AppendNote joins a check-in note with a follow-up warning (for example an
 // app that stayed open after the check-in already happened) so the run is not
@@ -285,11 +355,9 @@ func (p Profile) Normalize() Profile {
 	if strings.TrimSpace(p.Checkin.Pattern) == "" {
 		p.Checkin.Pattern = defaultCheckinPattern()
 	}
+	p.Checkin = p.Checkin.FoldAliases()
 	if p.Checkin.HoldSeconds <= 0 {
 		p.Checkin.HoldSeconds = 4
-	}
-	if p.Checkin.ClickWaitSeconds <= 0 {
-		p.Checkin.ClickWaitSeconds = 8
 	}
 	if p.Kind == "cdp" {
 		if p.CDP.Composer == "" {

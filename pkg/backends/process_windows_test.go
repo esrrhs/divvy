@@ -4,6 +4,7 @@ package backends
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -59,4 +60,24 @@ func TestProcessGone(t *testing.T) {
 	if processGone(errors.New("Access is denied.")) {
 		t.Fatal("access denied is not gone")
 	}
+}
+
+// The native snapshot must see the current process; the tasklist fallback used
+// to fail with "access denied" in the packaged GUI app, which looked like
+// "nothing is running".
+func TestListProcessesSeesSelf(t *testing.T) {
+	entries, err := listProcesses()
+	if err != nil {
+		t.Fatalf("listProcesses: %v", err)
+	}
+	if len(entries) < 5 {
+		t.Fatalf("snapshot looks empty: %d entries", len(entries))
+	}
+	self := os.Getpid()
+	for _, e := range entries {
+		if e.PID == self {
+			return
+		}
+	}
+	t.Fatalf("current pid %d missing from snapshot", self)
 }
