@@ -436,7 +436,7 @@ func DefaultProfiles() []Profile {
 			Checkin: CheckinProfile{
 				Enabled:     true,
 				Steps:       []string{`css=button[data-testid="sidebar-usage-ring"]`},
-				Pattern:     `^(签到得\s*\d+|立即签到|签到|领取|立即领取|打卡)$`,
+				Pattern:     `^(签到得\s*\d[\d,，]*|立即签到|签到|领取|立即领取|打卡)$`,
 				Done:        `(今日已签到|已签到|明天再来)`,
 				WaitSeconds: 30,
 				HoldSeconds: 6,

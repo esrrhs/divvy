@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,22 @@ func TestDefaultProfilesOnlyEnableCheckinWhereDeclared(t *testing.T) {
 			t.Fatalf("%s checkin = %v, want %v", p.Name, got, want[p.Name])
 		}
 	}
+}
+
+func TestMiniMaxCheckinPatternAcceptsGroupedReward(t *testing.T) {
+	for _, p := range DefaultProfiles() {
+		if p.Name != "minimax" {
+			continue
+		}
+		re := regexp.MustCompile(p.Checkin.Pattern)
+		for _, label := range []string{"签到得 400", "签到得 1,000", "签到得\n1,000"} {
+			if !re.MatchString(label) {
+				t.Fatalf("MiniMax check-in pattern does not match %q", label)
+			}
+		}
+		return
+	}
+	t.Fatal("MiniMax default profile not found")
 }
 
 func TestMergeProfilesKeepsBaseDefaults(t *testing.T) {
