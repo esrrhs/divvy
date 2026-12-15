@@ -152,11 +152,14 @@ func targets(port int) ([]target, error) {
 // evaluate runs one expression in the page and returns its JSON decoded value.
 func evaluate(wsURL, expr string, budget time.Duration) (any, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
-	conn, _, err := dialer.Dial(wsURL, nil)
+	conn, resp, err := dialer.Dial(wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(budget))
 
 	call := map[string]any{
