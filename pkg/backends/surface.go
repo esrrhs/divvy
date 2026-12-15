@@ -102,6 +102,13 @@ func (m *Matcher) Match(text string) bool {
 	return false
 }
 
+// readFailureGrace bounds how long one turn keeps polling a window it cannot
+// read. A slow app (a long streaming answer) can block the surface read for
+// minutes while it is still working, so a few failed polls must not end the
+// turn: the upper layer treats ErrUnavailable as "replay this turn on another
+// app", which abandons the answer that is still being generated.
+const readFailureGrace = 5 * time.Minute
+
 // RunTurn is the shared turn policy: handoff composition, write/submit,
 // polling, settling, live updates, quota detection and truncation.
 func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Request, onUpdate func(Update)) (Reply, error) {
@@ -198,13 +205,26 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 	lastChange := sentAt
 	best := ""
 	newSeen := false
-	failures := 0
+	var lastReadErr error
+	var failingSince time.Time
 
 	for {
 		if time.Now().After(deadline) {
 			reply.Text = capReply(p, best)
-			log.Error("turn timeout", "timeout", timeout.String(), "reply_len", len(reply.Text))
-			return reply, fmt.Errorf("%w：%s 在 %s 内没有结束；最后观察到的输出：%s", ErrTimeout, p.Name, timeout, Summarize(reply.Text, 300))
+			log.Error("turn timeout", "timeout", timeout.String(), "reply_len", len(reply.Text), "read_error", lastReadErr)
+			msg := fmt.Sprintf("%s 在 %s 内没有结束", p.Name, timeout)
+			if lastReadErr != nil {
+				msg += fmt.Sprintf("，且最近一直读不到它的窗口（%v）", lastReadErr)
+			}
+			return reply, fmt.Errorf("%w：%s；最后观察到的输出：%s", ErrTimeout, msg, Summarize(reply.Text, 300))
+		}
+		if !failingSince.IsZero() && time.Since(failingSince) >= readFailureGrace {
+			reply.Text = capReply(p, best)
+			log.Error("turn reads blocked", "grace", readFailureGrace.String(), "error", lastReadErr)
+			// ErrTimeout, not ErrUnavailable: the app may still be generating,
+			// and "unavailable" makes the upper layer replay the turn on
+			// another app while this one keeps working.
+			return reply, fmt.Errorf("%w：连续 %s 读不到 %s 的窗口（%v）；应用可能仍在生成，可稍后重新追问", ErrTimeout, readFailureGrace, p.Name, lastReadErr)
 		}
 		select {
 		case <-ctx.Done():
@@ -216,13 +236,32 @@ func RunTurn(ctx context.Context, p Profile, quota *Matcher, s Surface, req Requ
 
 		obs, oerr := s.Observe(ctx)
 		if oerr != nil {
-			failures++
-			if failures >= 5 {
-				return reply, asUnavailable(fmt.Errorf("连续读取 %s 窗口失败：%w", p.Name, oerr))
+			// A busy renderer can miss a read for a stretch while it is still
+			// generating. Retry until the turn budget (or the read grace)
+			// expires and restart the settle window afterwards, so a stale
+			// reading cannot be mistaken for a finished answer.
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+				log.Warn("turn read failed; retrying", "error", oerr)
+				if onUpdate != nil {
+					onUpdate(Update{Kind: UpdateStage, Text: "暂时读不到 " + p.Name + " 的窗口，正在重试…"})
+				}
+			} else {
+				log.Debug("turn read still failing", "error", oerr)
 			}
+			lastReadErr = oerr
+			lastChange = time.Now()
 			continue
 		}
-		failures = 0
+		if !failingSince.IsZero() {
+			log.Info("turn read recovered", "after", time.Since(failingSince).String())
+			failingSince = time.Time{}
+			lastReadErr = nil
+			lastChange = time.Now()
+			if onUpdate != nil {
+				onUpdate(Update{Kind: UpdateStage, Text: "已恢复读取 " + p.Name + " 的窗口，继续等待回复…"})
+			}
+		}
 		if quota.Match(obs.Reply + "\n" + obs.Chrome) {
 			reply.Text = capReply(p, best)
 			return reply, fmt.Errorf("%w：%s 报告额度/套餐已用尽", ErrQuotaExceeded, p.Name)

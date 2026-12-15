@@ -492,10 +492,16 @@ func (p *wsPage) shutdown() {
 	})
 }
 
+// callTimeout bounds one devtools round trip when the caller sets no
+// deadline. A renderer that is busy streaming a long answer schedules
+// Runtime.evaluate late, so a few seconds is not enough: the turn runner would
+// see every poll fail and mistake "slow" for "unavailable".
+const callTimeout = 30 * time.Second
+
 func (p *wsPage) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, callTimeout)
 		defer cancel()
 	}
 	p.pendMu.Lock()

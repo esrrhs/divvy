@@ -10,18 +10,22 @@ import (
 )
 
 type fakeSurface struct {
-	mu      sync.Mutex
-	fresh   bool
-	init    Observation
-	draft   string
-	writes  []string
-	submit  []bool
-	obs     []Observation
-	obsIdx  int
-	rich    string
-	richErr error
-	closed  bool
-	opens   int
+	mu     sync.Mutex
+	fresh  bool
+	init   Observation
+	draft  string
+	writes []string
+	submit []bool
+	obs    []Observation
+	obsIdx int
+	// obsFailTimes makes the next Observe calls fail, simulating a busy
+	// renderer whose devtools reads time out while it is still generating.
+	obsFailTimes int
+	obsFailErr   error
+	rich         string
+	richErr      error
+	closed       bool
+	opens        int
 }
 
 func (f *fakeSurface) Open(context.Context) error {
@@ -58,6 +62,10 @@ func (f *fakeSurface) Submit(context.Context) (bool, error) {
 func (f *fakeSurface) Observe(context.Context) (Observation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.obsFailTimes > 0 {
+		f.obsFailTimes--
+		return Observation{}, f.obsFailErr
+	}
 	if len(f.obs) == 0 {
 		return Observation{}, nil
 	}
@@ -221,6 +229,38 @@ func TestRunTurnTimesOutWhileBusy(t *testing.T) {
 	_, err := RunTurn(context.Background(), p, quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A slow app whose window reads keep timing out is not "unavailable": the
+// upper layer replays the turn on another app when it sees ErrUnavailable,
+// abandoning the answer that is still being generated.
+func TestRunTurnRetriesReadFailuresInsteadOfSwitching(t *testing.T) {
+	p := runnerProfile()
+	p.Timing.TimeoutSeconds = 2
+	sf := &fakeSurface{fresh: true, obsFailTimes: 1000, obsFailErr: errors.New("cdp eval: context deadline exceeded")}
+	_, err := RunTurn(context.Background(), p, quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+	if errors.Is(err, ErrUnavailable) {
+		t.Fatalf("slow reads must not be reported as unavailable: %v", err)
+	}
+}
+
+func TestRunTurnRecoversAfterReadFailures(t *testing.T) {
+	sf := &fakeSurface{
+		fresh:        true,
+		obsFailTimes: 3,
+		obsFailErr:   errors.New("cdp eval: context deadline exceeded"),
+		obs:          []Observation{{}, {Reply: "slow but done"}},
+	}
+	reply, err := RunTurn(context.Background(), runnerProfile(), quotaMatcher(t), sf, Request{Prompt: "task"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Text != "slow but done" {
+		t.Fatalf("reply = %q", reply.Text)
 	}
 }
 

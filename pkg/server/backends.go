@@ -480,7 +480,7 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 					continue
 				}
 				workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
-				s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next)
+				s.logger.Warn("delegate quota fallback", "conv", convID, "from", currentName, "to", next, "error", err)
 				notice := fmt.Sprintf("底层 Agent %s 报告额度/套餐已用尽，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 				s.recordBackendSwitch(convID, currentName, next, "额度用尽，自动切换", notice)
 				currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
@@ -497,7 +497,7 @@ func (s *Server) runDelegateLoop(ctx context.Context, convID string, run *backen
 					continue
 				}
 				workdir, memory, worklog, transcript := s.delegateHandoffMaterial(convID)
-				s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next)
+				s.logger.Warn("delegate unavailable fallback", "conv", convID, "from", currentName, "to", next, "error", err)
 				notice := fmt.Sprintf("底层 Agent %s 当前不可用，已自动切换到 %s 重试本轮；上层对话全部保留。", currentName, next)
 				s.recordBackendSwitch(convID, currentName, next, "执行者不可用，自动切换", notice)
 				currentHandoff = agent.BuildHandoff(currentName, next, workdir, memory, worklog, transcript)
