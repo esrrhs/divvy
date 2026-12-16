@@ -294,7 +294,7 @@ func DefaultProfiles() []Profile {
 				// The bubble pops up tens of seconds after launch and
 				// auto-hides again, so the poll has to outlast that delay.
 				Done:        `(今日已领取|已领取|今日已签到|签到成功|领取成功)`,
-				WaitSeconds: 120,
+				WaitSeconds: 150,
 				HoldSeconds: 8,
 				// The bubble is a card carousel: the daily reward shares it
 				// with promo cards (成长计划做任务赢好礼 → 立即前往) and the
@@ -352,7 +352,9 @@ func DefaultProfiles() []Profile {
 				},
 				Pattern:     `^(立即签到|签到|领取|立即领取|打卡|签到\s*签到)$`,
 				Done:        `(已领取|今日已签到|明天再来)`,
-				WaitSeconds: 60,
+				// The banner lands minutes after the first launch; a short
+				// poll misses it and burns the once-a-day delivery.
+				WaitSeconds: 360,
 				HoldSeconds: 6,
 			},
 		},

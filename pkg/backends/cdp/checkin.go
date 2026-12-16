@@ -25,8 +25,10 @@ const (
 	// not aborted half-way.
 	checkinClaimGrace = 8 * time.Second
 	// checkinStepRetry is how long one configured step keeps looking for its
-	// control before the chain gives up on it.
-	checkinStepRetry = 8 * time.Second
+	// control before the chain gives up on it. Trae's account footer mounts
+	// half a minute after the page appears (a 登录 placeholder shows first),
+	// so a short budget abandons the whole entrance chain.
+	checkinStepRetry = 45 * time.Second
 	// checkinSuccessHint matches confirmation copy/toasts. A match is the
 	// proof attached to the result; the button disappearing also counts.
 	checkinSuccessHint = backends.CheckinSuccessHint
