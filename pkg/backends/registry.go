@@ -350,8 +350,8 @@ func DefaultProfiles() []Profile {
 					`css=button[class*="accountTrigger"]`,
 					`^每日签到$`,
 				},
-				Pattern:     `^(立即签到|签到|领取|立即领取|打卡|签到\s*签到)$`,
-				Done:        `(已领取|今日已签到|明天再来)`,
+				Pattern: `^(立即签到|签到|领取|立即领取|打卡|签到\s*签到)$`,
+				Done:    `(已领取|今日已签到|明天再来)`,
 				// The banner lands minutes after the first launch; a short
 				// poll misses it and burns the once-a-day delivery.
 				WaitSeconds: 360,
