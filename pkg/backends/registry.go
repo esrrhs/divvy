@@ -461,6 +461,14 @@ func DefaultProfiles() []Profile {
 			},
 			// 豆包工作的输入区是自绘的，UIA 里没有 Edit 控件，只能按坐标点击后粘贴。
 			Input: InputProfile{Strategy: "auto", ClickX: 0.62, ClickY: 0.88},
+			// 签到卡片固定在窗口左下角（「今日签到领 N 额度」+「立即签到」），
+			// 自绘界面不暴露辅助功能控件，按距左/距底偏移点击，靠前后截图差异确认。
+			Checkin: CheckinProfile{
+				Enabled:     true,
+				Steps:       []string{"xy=140,98"},
+				WaitSeconds: 60,
+				HoldSeconds: 6,
+			},
 		},
 	}
 }

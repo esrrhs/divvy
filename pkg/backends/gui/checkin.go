@@ -108,9 +108,12 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	// searching for the check-in control at that moment finds nothing. A
 	// window whose accessibility tree never fills up did not render at all
 	// (macOS hands an unrendered Electron window an empty tree), and clicking
-	// around it would only report a hollow success.
-	if !d.waitContent(ctx, win.Hwnd, 25*time.Second) {
-		return res, fmt.Errorf("%s 的窗口一直没有渲染出内容（读不到任何控件），未做签到", d.profile.Name)
+	// around it would only report a hollow success. Coordinate-driven apps
+	// expose no tree at all; their retry loop waits for the card instead.
+	if _, _, isXY := d.coordinateStep(); !isXY {
+		if !d.waitContent(ctx, win.Hwnd, 25*time.Second) {
+			return res, fmt.Errorf("%s 的窗口一直没有渲染出内容（读不到任何控件），未做签到", d.profile.Name)
+		}
 	}
 
 	d.applyCheckin(ctx, win.Hwnd, &res)
@@ -152,6 +155,10 @@ func (d *Driver) applyCheckin(ctx context.Context, hwnd int64, res *backends.Che
 		d.logInfo("checkin outcome", "profile", d.profile.Name, "clicked", res.ClickedLabel,
 			"verified", res.Verified, "already", res.Already, "detail", res.Detail)
 	}()
+	if fromLeft, fromBottom, ok := d.coordinateStep(); ok {
+		d.applyXYCheckin(ctx, hwnd, fromLeft, fromBottom, res)
+		return
+	}
 	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
 	if done := d.alreadyDone(ctx, hwnd); done != "" {
 		res.Already = true

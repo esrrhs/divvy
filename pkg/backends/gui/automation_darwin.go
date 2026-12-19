@@ -186,3 +186,69 @@ func (a *axAutomation) Submit(context.Context, int64, backends.InputProfile) (bo
 func (a *axAutomation) SetEdit(context.Context, int64, string, string) (bool, error) {
 	return false, errMacConversationUnsupported
 }
+
+// ClickXY presses a point expressed as offsets from the window's left and
+// bottom edges, for self-drawn apps with no accessibility controls.
+func (a *axAutomation) ClickXY(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error) {
+	pid, idx := decodeHwnd(hwnd)
+	if pid <= 0 || idx <= 0 {
+		return false, fmt.Errorf("invalid window handle %d", hwnd)
+	}
+	out, err := a.run(ctx, "click-xy", strconv.Itoa(pid), strconv.Itoa(idx),
+		strconv.FormatFloat(fromLeft, 'f', -1, 64), strconv.FormatFloat(fromBottom, 'f', -1, 64))
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse click-xy result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return false, fmt.Errorf("click-xy: %s", res.Reason)
+	}
+	return true, nil
+}
+
+// Screenshot captures the window's screen rectangle as PNG for check-in
+// evidence. macOS GUI apps here expose no text tree, so the picture is the
+// only proof of what the window showed.
+func (a *axAutomation) Screenshot(ctx context.Context, hwnd int64) ([]byte, error) {
+	pid, idx := decodeHwnd(hwnd)
+	if pid <= 0 || idx <= 0 {
+		return nil, fmt.Errorf("invalid window handle %d", hwnd)
+	}
+	out, err := a.run(ctx, "bounds", strconv.Itoa(pid), strconv.Itoa(idx))
+	if err != nil {
+		return nil, err
+	}
+	var b struct {
+		OK         bool    `json:"ok"`
+		X          float64 `json:"x"`
+		Y          float64 `json:"y"`
+		W          float64 `json:"w"`
+		H          float64 `json:"h"`
+		Reason     string  `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &b); err != nil {
+		return nil, fmt.Errorf("parse bounds result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !b.OK || b.W <= 0 || b.H <= 0 {
+		return nil, fmt.Errorf("window bounds unavailable: %s", b.Reason)
+	}
+	f, err := os.CreateTemp("", "divvy-shot-*.png")
+	if err != nil {
+		return nil, err
+	}
+	name := f.Name()
+	_ = f.Close()
+	defer os.Remove(name)
+	rect := fmt.Sprintf("%d,%d,%d,%d", int(b.X), int(b.Y), int(b.W), int(b.H))
+	cmd := exec.CommandContext(ctx, "screencapture", "-x", "-R", rect, name)
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("screencapture: %w", err)
+	}
+	return os.ReadFile(name)
+}

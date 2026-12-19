@@ -51,7 +51,7 @@ divvy 只做两件事：**持有上层对话**、**操作底层 Agent 应用的�
 | `dumate` | cdp | 9225 | 发送按钮 `title="发送"`；首页示例文案用 `replace_draft` 覆盖；正文 `messageWrapper` 内最后一段 markdown |
 | `workbuddy` | cdp | 9223 | 正文根 `[data-assistant-content]`，合并多个 `.cr-markdown`；`iframe.cr-widget-iframe` 图示会截图内联 |
 | `minimax` | cdp | 9226 | 无发送按钮，`submit_key: Enter`；正文 `mavis-answer-flow`；首页常驻“升级套餐”不参与额度判断 |
-| `doubao` | gui | - | 豆包工作；页面只开放部分 DevTools 协议（可 attach、`Runtime.evaluate` 无响应），改走 UIA；输入区自绘、没有 Edit 控件，按坐标 `click_x/click_y=0.5/0.9` 点击后粘贴；首页未发现签到入口 |
+| `doubao` | gui | - | 豆包工作；页面只开放部分 DevTools 协议（可 attach、`Runtime.evaluate` 无响应），改走 UIA；输入区自绘、没有 Edit 控件，按坐标 `click_x/click_y=0.5/0.9` 点击后粘贴；签到卡片在窗口左下角，自绘界面无辅助功能控件，按坐标 `xy=140,98` 点「立即签到」，靠前后截图蓝按钮消失确认 |
 
 CDP 模式仍然是“操作界面”：divvy 在页面里聚焦输入框、`Input.insertText` 写请求、点击应用的发送按钮，再读取助手消息容器的文本（WorkBuddy 是 `.cr-markdown`）。不调用任何业务 API。
 
@@ -256,7 +256,7 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | DuMate | 首页侧栏 `每日签到领积分` 卡片 | `立即签到`（领完当天卡片整块消失） |
 | MiniMax Code | 启动时自动弹出 `每日签到` 弹层；没弹时按用量环（`button[data-testid="sidebar-usage-ring"]`）打开同一面板 | `签到得 400` |
 
-「一键签到」只列出 `checkin.enabled: true` 的应用（内置的是上面四个）。豆包、Qoder 这类没有每日奖励的应用不会出现，也不会被自动顺序顺带拉进去。
+「一键签到」只列出 `checkin.enabled: true` 的应用。Qoder 这类没有每日奖励的应用不会出现，也不会被自动顺序顺带拉进去。豆包工作自绘界面、不暴露辅助功能控件，签到走坐标步骤（`checkin.steps` 里的 `xy=<距左>,<距底>`，单位点）：点击窗口左下角固定的「立即签到」蓝按钮，靠点击前后截图里蓝按钮的出现/消失来确认，并附截图凭证。
 
 **每日浮层一天只弹一次**：当天已经领过的应用，冷启动后不会再弹签到卡片（WorkBuddy 的气泡换成「成长计划」这类推广卡、Trae 换成会员推广卡、DuMate 卡片整块消失、MiniMax 不弹浮层）。这时结果会是「未确认」并注明“启动后没看到每日奖励卡片，今天可能已经领过了（自己手动领的也算）”，而不是签到失败——这是应用的状态，不是点击没生效。要确认当天是否真的领过，看 `checkin.done` 命中的「今日已签到」，或直接看应用里的积分/余额。
 

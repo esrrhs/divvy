@@ -4,6 +4,8 @@
 //   list                        -> [{pid,hwnd,title,process,width,height,minimized,visible}]
 //   restore <pid> <windowIndex> -> {ok}
 //   click-name <pid> <windowIndex> <nameRegex> -> {ok,name?,reason?}
+//   click-xy <pid> <windowIndex> <fromLeft> <fromBottom> -> {ok,reason?}
+//   bounds <pid> <windowIndex> -> {ok,x,y,w,h,reason?}
 //
 // Windows have no HWND on macOS; divvy encodes them as pid*1000 + (1-based
 // System Events window index), and every action re-resolves the window from
@@ -32,6 +34,10 @@ function run(argv) {
       return JSON.stringify(restore(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
     case 'click-name':
       return JSON.stringify(clickName(se, parseInt(argv[1], 10), parseInt(argv[2], 10), argv[3]));
+    case 'click-xy':
+      return JSON.stringify(clickXY(se, parseInt(argv[1], 10), parseInt(argv[2], 10), parseFloat(argv[3]), parseFloat(argv[4])));
+    case 'bounds':
+      return JSON.stringify(windowBounds(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
     case 'count':
       return JSON.stringify(contentCount(se, parseInt(argv[1], 10), parseInt(argv[2], 10)));
     default:
@@ -166,4 +172,24 @@ function clickAt(x, y) {
   $.CGEventPost(0, down);
   $.usleep(60000);
   $.CGEventPost(0, up);
+}
+
+// windowBounds resolves a window's screen rectangle in points.
+function windowBounds(se, pid, idx) {
+  const p = processByPid(se, pid);
+  const w = p.windows[idx - 1];
+  let pos, size;
+  try { pos = w.position(); size = w.size(); } catch (e) {
+    return { ok: false, reason: 'cannot read window bounds: ' + e.message };
+  }
+  return { ok: true, x: pos[0], y: pos[1], w: size[0], h: size[1] };
+}
+
+// clickXY presses a point given as offsets from the window's left edge and
+// bottom edge, for self-drawn apps that expose no accessibility controls.
+function clickXY(se, pid, idx, fromLeft, fromBottom) {
+  const b = windowBounds(se, pid, idx);
+  if (!b.ok) return b;
+  clickAt(b.x + fromLeft, b.y + b.h - fromBottom);
+  return { ok: true };
 }

@@ -127,6 +127,13 @@ type windowShotter interface {
 	Screenshot(ctx context.Context, hwnd int64) ([]byte, error)
 }
 
+// xyClicker is the optional part of automation that presses a point given as
+// offsets from the window's left and bottom edges, for self-drawn apps that
+// expose no accessibility controls to match by name.
+type xyClicker interface {
+	ClickXY(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error)
+}
+
 // Driver implements backends.Driver for one GUI app.
 type Driver struct {
 	profile backends.Profile

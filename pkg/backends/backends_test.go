@@ -34,7 +34,7 @@ func TestProfileNormalizeDefaults(t *testing.T) {
 // check-in: every driver type supports the flow, so a chat app without a
 // reward would otherwise show up as a failure.
 func TestDefaultProfilesOnlyEnableCheckinWhereDeclared(t *testing.T) {
-	want := map[string]bool{"workbuddy": true, "trae": true, "dumate": true, "minimax": true}
+	want := map[string]bool{"workbuddy": true, "trae": true, "dumate": true, "minimax": true, "doubao": true}
 	for _, p := range DefaultProfiles() {
 		if got := CanCheckin(p); got != want[p.Name] {
 			t.Fatalf("%s checkin = %v, want %v", p.Name, got, want[p.Name])
