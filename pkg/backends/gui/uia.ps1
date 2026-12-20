@@ -7,6 +7,8 @@ param(
   [string]$NameRegex = '',
   [double]$ClickX = -1,
   [double]$ClickY = -1,
+  [double]$FromLeft = 0,
+  [double]$FromBottom = 0,
   [string]$SubmitKeys = '{ENTER}',
   [string]$SendButtonRegex = '(?i)^(send|submit|send message|发送|发送消息|提交|提交消息)$',
   [string]$OutFile = '',
@@ -408,6 +410,36 @@ function Invoke-ClickAt([double]$fx, [double]$fy) {
   [DivvyNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 200
   return $true
+}
+
+function Invoke-ClickXY {
+  $b = Get-WindowBounds
+  $w = $b[0]
+  $h = $b[1]
+  $left = $b[2]
+  $top = $b[3]
+  if ($w -le 0 -or $h -le 0) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no size' })
+    return
+  }
+  $x = [int]($left + $FromLeft)
+  $y = [int]($top + $h - $FromBottom)
+  if ($x -lt $left -or $x -ge ($left + $w) -or $y -lt $top -or $y -ge ($top + $h)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'click point is outside the window' })
+    return
+  }
+  # A real mouse click lands wherever the window is visible; without bringing
+  # it forward another window at the same screen point would swallow it.
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
+  [void][DivvyNative]::SetCursorPos($x, $y)
+  [DivvyNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [DivvyNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 200
+  Write-Result ([pscustomobject]@{ ok = $true })
 }
 
 function Invoke-Focus {
@@ -830,6 +862,7 @@ try {
     'submit' { Invoke-Submit }
     'probe' { Invoke-Probe }
     'click-name' { Invoke-ClickName }
+    'click-xy' { Invoke-ClickXY }
     'set-edit' { Invoke-SetEdit }
     'screenshot' { Invoke-Screenshot }
     default { throw "unknown action: $Action" }

@@ -253,6 +253,29 @@ func (a *psAutomation) ClickNameLabel(ctx context.Context, hwnd int64, namePatte
 	return strings.TrimSpace(res.Name), nil
 }
 
+// ClickXY presses a point given as offsets from the window's left and bottom
+// edges, for self-drawn apps that expose no accessibility controls.
+func (a *psAutomation) ClickXY(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error) {
+	out, err := a.run(ctx, "click-xy",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-FromLeft", strconv.FormatFloat(fromLeft, 'f', -1, 64),
+		"-FromBottom", strconv.FormatFloat(fromBottom, 'f', -1, 64))
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse click-xy result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return false, fmt.Errorf("click-xy: %s", res.Reason)
+	}
+	return true, nil
+}
+
 // Screenshot captures the window as PNG through PrintWindow with
 // PW_RENDERFULLCONTENT, which works for the Chromium surfaces the GUI driver
 // targets even when another window is in front.
