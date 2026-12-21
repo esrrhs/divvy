@@ -225,12 +225,12 @@ func (a *axAutomation) Screenshot(ctx context.Context, hwnd int64) ([]byte, erro
 		return nil, err
 	}
 	var b struct {
-		OK         bool    `json:"ok"`
-		X          float64 `json:"x"`
-		Y          float64 `json:"y"`
-		W          float64 `json:"w"`
-		H          float64 `json:"h"`
-		Reason     string  `json:"reason"`
+		OK     bool    `json:"ok"`
+		X      float64 `json:"x"`
+		Y      float64 `json:"y"`
+		W      float64 `json:"w"`
+		H      float64 `json:"h"`
+		Reason string  `json:"reason"`
 	}
 	if err := json.Unmarshal(out, &b); err != nil {
 		return nil, fmt.Errorf("parse bounds result: %v (%s)", err, backends.Summarize(string(out), 200))
