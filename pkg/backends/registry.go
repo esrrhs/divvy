@@ -394,7 +394,7 @@ func DefaultProfiles() []Profile {
 				Enabled:     true,
 				Pattern:     `^(立即签到|签到|领取今日|领取奖励)$`,
 				Done:        `(今日已签到|已签到|明日再来|明天再来)`,
-				WaitSeconds: 25,
+				WaitSeconds: 120,
 				HoldSeconds: 6,
 			},
 		},

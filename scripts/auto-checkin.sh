@@ -58,7 +58,7 @@ else
   exit 1
 fi
 
-RESP=$(curl -s -m 10 -X POST "$BASE/api/checkin?token=$TOKEN" -H 'Content-Type: application/json' -d '{}')
+RESP=$(curl -s -m 10 -X POST "$BASE/api/checkin?token=$TOKEN" -H 'Content-Type: application/json' -d '{"close_running":true}')
 if ! echo "$RESP" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("running") else 1)' 2>/dev/null; then
   log "触发签到失败：$RESP"
   exit 1

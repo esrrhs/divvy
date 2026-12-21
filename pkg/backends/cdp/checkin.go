@@ -153,16 +153,6 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	defer func() { _ = pg.Close() }()
 
 	d.applyCheckin(ctx, pg, &res)
-	if res.Launched && !res.Clicked && !res.Already {
-		// A fresh launch that shows no entry is usually a reward already
-		// claimed today: these bubbles appear once a day, not once per start.
-		// The nearby-control list is dropped from the visible detail on
-		// purpose: once the reward is claimed the bubble only carries promo
-		// cards, and their labels ("成长计划做任务赢好礼") explain nothing.
-		// The full list stays in the log, where it is actually diagnostic.
-		res.Detail = "启动后没看到每日奖励卡片：这类浮层一天只弹一次，今天可能已经领过了（自己手动领的也算）"
-		res.Note = res.Detail
-	}
 	if restarted {
 		res.Note = "已关闭原实例，" + res.Note
 	}
