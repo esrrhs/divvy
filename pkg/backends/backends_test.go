@@ -58,6 +58,18 @@ func TestMiniMaxCheckinPatternAcceptsGroupedReward(t *testing.T) {
 	t.Fatal("MiniMax default profile not found")
 }
 
+func TestDuMateCheckinWaitsForLateRewardCard(t *testing.T) {
+	for _, p := range DefaultProfiles() {
+		if p.Name == "dumate" {
+			if p.Checkin.WaitSeconds < 90 {
+				t.Fatalf("DuMate check-in wait = %ds, want at least 90s", p.Checkin.WaitSeconds)
+			}
+			return
+		}
+	}
+	t.Fatal("DuMate default profile not found")
+}
+
 func TestMergeProfilesKeepsBaseDefaults(t *testing.T) {
 	base := DefaultProfiles()
 	over := []Profile{{Name: "qoder", WindowTitle: `(?i)qoder preview`, Timing: TimingProfile{SettleSeconds: 12}}}
