@@ -84,7 +84,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .btn.ghost { width: 100%; text-align: left; background: transparent; }
 .field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; font-size: 13px; color: var(--muted); }
 .field.inline { flex-direction: row; align-items: center; gap: 8px; margin: 0; }
-.field input, .field select, #backend-select { background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; }
+.field input, .field select, .field textarea, #backend-select { background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; }
+.field textarea { resize: vertical; line-height: 1.5; }
+.loop-log { max-height: 240px; overflow: auto; background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 10px 0 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row input { flex: 1; background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 10; }

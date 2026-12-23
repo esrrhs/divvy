@@ -47,6 +47,9 @@ type Server struct {
 
 	checkinMu  sync.Mutex
 	checkinJob *checkinJob
+
+	loopGeminiMu  sync.Mutex
+	loopGeminiJob *loopGeminiJob
 }
 
 // Option customizes a Server.
@@ -161,6 +164,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/checkin", s.handleStartCheckin)
 	mux.HandleFunc("GET /api/checkin", s.handleGetCheckin)
 	mux.HandleFunc("GET /api/checkin/evidence/{name}", s.handleCheckinEvidence)
+	mux.HandleFunc("GET /api/loop-gemini", s.handleGetLoopGemini)
+	mux.HandleFunc("POST /api/loop-gemini", s.handleStartLoopGemini)
+	mux.HandleFunc("DELETE /api/loop-gemini", s.handleStopLoopGemini)
 	mux.HandleFunc("POST /api/accessibility-settings", s.handleOpenAccessibilitySettings)
 	mux.HandleFunc("/", s.handleStatic)
 	return s.hostGuard(s.tokenGuard(s.logRequests(s.recoverPanics(mux))))

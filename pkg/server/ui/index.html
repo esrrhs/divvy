@@ -20,6 +20,7 @@
       <div id="conv-list" class="conv-list"></div>
       <footer class="sidebar-foot">
         <button type="button" id="btn-checkin" class="btn ghost">一键签到</button>
+        <button type="button" id="btn-loop-gemini" class="btn ghost">Loop Gemini</button>
         <button type="button" id="btn-settings" class="btn ghost">设置 · /goal 轮数</button>
       </footer>
     </aside>
@@ -135,6 +136,33 @@
       <div class="modal-actions">
         <button type="button" id="btn-checkin-close" class="btn">关闭</button>
         <button type="button" id="btn-checkin-start" class="btn primary">开始签到</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-loop-gemini" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Loop Gemini</h2>
+      <p class="muted">监测 Gemini.app 的智能体任务，AI 每做完一轮就自动发送下面的提示词，直到跑满指定轮数。需要 Gemini.app 已打开目标会话，且已授予辅助功能权限。</p>
+      <label class="field">
+        提示词
+        <textarea id="loop-prompt" rows="3" placeholder="继续review系统玩法设计，然后修复问题"></textarea>
+      </label>
+      <label class="field">
+        循环次数
+        <input type="number" id="loop-times" min="1" max="200" value="10">
+      </label>
+      <label class="field">
+        目标会话关键字（留空 = 不限制窗口）
+        <input type="text" id="loop-conversation" value="游戏玩法设计评审">
+      </label>
+      <p id="loop-summary" class="muted"></p>
+      <p id="loop-error" class="error" hidden></p>
+      <pre id="loop-log" class="loop-log" hidden></pre>
+      <div class="modal-actions">
+        <button type="button" id="btn-loop-close" class="btn">关闭</button>
+        <button type="button" id="btn-loop-stop" class="btn danger" hidden>停止</button>
+        <button type="button" id="btn-loop-start" class="btn primary">开始循环</button>
       </div>
     </div>
   </div>

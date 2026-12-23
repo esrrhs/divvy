@@ -1,0 +1,12 @@
+{
+  "prompt": "继续review系统玩法设计，然后修复问题",
+  "conversationKeyword": "游戏玩法设计评审",
+  "pollIntervalSec": 2.0,
+  "idleStableSec": 8.0,
+  "startTimeoutSec": 60.0,
+  "minCycleIntervalSec": 20.0,
+  "maxCycles": 20,
+  "dryRun": false,
+  "activateApp": true,
+  "logPath": "watchdog.log"
+}

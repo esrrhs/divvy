@@ -16,6 +16,7 @@
     copiedId: "",
     checkinPoll: null,
     checkinResultShown: false,
+    loopPoll: null,
     platform: "",
   };
 
@@ -45,6 +46,15 @@
     checkinError: $("checkin-error"),
     checkinStart: $("btn-checkin-start"),
     checkinCloseRunning: $("checkin-close-running"),
+    modalLoop: $("modal-loop-gemini"),
+    loopPrompt: $("loop-prompt"),
+    loopTimes: $("loop-times"),
+    loopConversation: $("loop-conversation"),
+    loopSummary: $("loop-summary"),
+    loopError: $("loop-error"),
+    loopLog: $("loop-log"),
+    loopStart: $("btn-loop-start"),
+    loopStop: $("btn-loop-stop"),
     renameTitle: $("rename-title"),
     renameError: $("rename-error"),
     newTitle: $("new-title"),
@@ -598,6 +608,116 @@
     }
   }
 
+  // ---- Loop Gemini ----
+  function stopLoopPoll() {
+    if (state.loopPoll) {
+      clearInterval(state.loopPoll);
+      state.loopPoll = null;
+    }
+  }
+
+  function renderLoopJob(job) {
+    const lines = (job && job.log) || [];
+    els.loopLog.hidden = !lines.length;
+    els.loopLog.textContent = lines.join("\n");
+    els.loopLog.scrollTop = els.loopLog.scrollHeight;
+    const running = !!(job && job.running);
+    els.loopStart.disabled = running;
+    els.loopStart.textContent = running ? "循环中…" : "开始循环";
+    els.loopStop.hidden = !running;
+    els.loopPrompt.disabled = running;
+    els.loopTimes.disabled = running;
+    els.loopConversation.disabled = running;
+    if (!job || (!job.id && !running)) {
+      els.loopSummary.textContent = "尚未运行。";
+      return;
+    }
+    const done = job.completed || 0;
+    const total = job.loops || 0;
+    let text = running
+      ? "运行中 · 已发送 " + done + "/" + total + " 轮"
+      : "已结束 · 共发送 " + done + "/" + total + " 轮";
+    if (job.prompt) text += " · 提示词：" + job.prompt;
+    if (job.error) text += " · 错误：" + job.error;
+    els.loopSummary.textContent = text;
+  }
+
+  function pollLoop() {
+    stopLoopPoll();
+    state.loopPoll = setInterval(async () => {
+      try {
+        const job = await api("/api/loop-gemini");
+        renderLoopJob(job);
+        if (!job.running) stopLoopPoll();
+      } catch (err) {
+        stopLoopPoll();
+        els.loopError.textContent = err.message;
+        els.loopError.hidden = false;
+      }
+    }, 1200);
+  }
+
+  async function openLoop() {
+    els.loopError.hidden = true;
+    els.loopStart.disabled = false;
+    els.loopStart.textContent = "开始循环";
+    els.modalLoop.hidden = false;
+    if (!els.loopPrompt.value.trim()) {
+      els.loopPrompt.value = "继续review系统玩法设计，然后修复问题";
+    }
+    try {
+      const job = await api("/api/loop-gemini");
+      renderLoopJob(job);
+      if (job.running) pollLoop();
+    } catch (err) {
+      els.loopError.textContent = err.message;
+      els.loopError.hidden = false;
+    }
+  }
+
+  async function startLoop() {
+    els.loopError.hidden = true;
+    const prompt = els.loopPrompt.value.trim();
+    if (!prompt) {
+      els.loopError.textContent = "请填写提示词";
+      els.loopError.hidden = false;
+      return;
+    }
+    const loops = Number(els.loopTimes.value) || 10;
+    els.loopStart.disabled = true;
+    try {
+      const job = await api("/api/loop-gemini", {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: prompt,
+          loops: loops,
+          conversation: els.loopConversation.value.trim(),
+        }),
+      });
+      renderLoopJob(job);
+      pollLoop();
+    } catch (err) {
+      els.loopError.textContent = err.message;
+      els.loopError.hidden = false;
+      els.loopStart.disabled = false;
+    }
+  }
+
+  async function stopLoop() {
+    els.loopError.hidden = true;
+    els.loopStop.disabled = true;
+    try {
+      const job = await api("/api/loop-gemini", { method: "DELETE" });
+      renderLoopJob(job);
+      pollLoop();
+    } catch (err) {
+      els.loopError.textContent = err.message;
+      els.loopError.hidden = false;
+    } finally {
+      els.loopStop.disabled = false;
+    }
+  }
+
   async function browse(path) {
     const q = path ? "?path=" + encodeURIComponent(path) : "";
     const data = await api("/api/browse" + q);
@@ -749,6 +869,15 @@
   });
   $("btn-checkin-close").addEventListener("click", () => { els.modalCheckin.hidden = true; });
   els.checkinStart.addEventListener("click", startCheckin);
+  $("btn-loop-gemini").addEventListener("click", () => {
+    openLoop().catch((err) => {
+      els.loopError.textContent = err.message;
+      els.loopError.hidden = false;
+    });
+  });
+  $("btn-loop-close").addEventListener("click", () => { els.modalLoop.hidden = true; });
+  els.loopStart.addEventListener("click", startLoop);
+  els.loopStop.addEventListener("click", stopLoop);
   $("btn-settings-cancel").addEventListener("click", closeSettings);
   $("btn-settings-save").addEventListener("click", async () => {
     const n = Number(els.goalMax.value);
@@ -829,7 +958,7 @@
     }
   });
 
-  [els.modalNew, els.modalSettings, els.modalRename, els.modalCheckin].forEach((m) => {
+  [els.modalNew, els.modalSettings, els.modalRename, els.modalCheckin, els.modalLoop].forEach((m) => {
     m.addEventListener("click", (e) => { if (e.target === m) m.hidden = true; });
   });
 
@@ -897,12 +1026,13 @@
       els.modalSettings.hidden = true;
       els.modalRename.hidden = true;
       els.modalCheckin.hidden = true;
+      els.modalLoop.hidden = true;
       els.browser.hidden = true;
       return;
     }
     // Ctrl/Meta+Enter sends from anywhere in the composer including modals.
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      if (!els.modalNew.hidden || !els.modalSettings.hidden || !els.modalRename.hidden || !els.modalCheckin.hidden) return;
+      if (!els.modalNew.hidden || !els.modalSettings.hidden || !els.modalRename.hidden || !els.modalCheckin.hidden || !els.modalLoop.hidden) return;
       if (!els.composer.hidden) {
         e.preventDefault();
         sendMessage(els.text.value.trim());
