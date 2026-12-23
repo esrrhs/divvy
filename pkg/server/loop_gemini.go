@@ -23,7 +23,7 @@ import (
 // exposes a small HTTP surface, mirroring /api/checkin.
 
 const (
-	loopGeminiDefaultLoops = 999
+	loopGeminiDefaultLoops = 50
 	loopGeminiMaxLoops     = 9999
 	loopGeminiMaxLogLines  = 80
 	// loopGeminiStopGrace lets the helper notice its STOP file and exit

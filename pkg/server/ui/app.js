@@ -670,7 +670,7 @@
     if (!els.loopPrompt.value.trim()) {
       els.loopPrompt.value = "继续review系统玩法设计，然后修复问题";
     }
-    if (!els.loopTimes.value) els.loopTimes.value = 999;
+    if (!els.loopTimes.value) els.loopTimes.value = 50;
     if (!els.loopCommitEvery.value) els.loopCommitEvery.value = 10;
     if (!els.loopCommitPrompt.value.trim()) els.loopCommitPrompt.value = "本地有变更，提交推送git";
     try {
