@@ -49,6 +49,8 @@
     modalLoop: $("modal-loop-gemini"),
     loopPrompt: $("loop-prompt"),
     loopTimes: $("loop-times"),
+    loopCommitEvery: $("loop-commit-every"),
+    loopCommitPrompt: $("loop-commit-prompt"),
     loopConversation: $("loop-conversation"),
     loopSummary: $("loop-summary"),
     loopError: $("loop-error"),
@@ -627,6 +629,8 @@
     els.loopStop.hidden = !running;
     els.loopPrompt.disabled = running;
     els.loopTimes.disabled = running;
+    els.loopCommitEvery.disabled = running;
+    els.loopCommitPrompt.disabled = running;
     els.loopConversation.disabled = running;
     if (!job || (!job.id && !running)) {
       els.loopSummary.textContent = "尚未运行。";
@@ -637,6 +641,7 @@
     let text = running
       ? "运行中 · 已发送 " + done + "/" + total + " 轮"
       : "已结束 · 共发送 " + done + "/" + total + " 轮";
+    if (job.commit_every > 0) text += " · 每 " + job.commit_every + " 轮触发 Antigravity：\"" + (job.commit_prompt || "") + "\"";
     if (job.prompt) text += " · 提示词：" + job.prompt;
     if (job.error) text += " · 错误：" + job.error;
     els.loopSummary.textContent = text;
@@ -665,6 +670,9 @@
     if (!els.loopPrompt.value.trim()) {
       els.loopPrompt.value = "继续review系统玩法设计，然后修复问题";
     }
+    if (!els.loopTimes.value) els.loopTimes.value = 999;
+    if (!els.loopCommitEvery.value) els.loopCommitEvery.value = 10;
+    if (!els.loopCommitPrompt.value.trim()) els.loopCommitPrompt.value = "本地有变更，提交推送git";
     try {
       const job = await api("/api/loop-gemini");
       renderLoopJob(job);
@@ -691,6 +699,8 @@
         body: JSON.stringify({
           prompt: prompt,
           loops: loops,
+          commit_every: Number(els.loopCommitEvery.value) || 0,
+          commit_prompt: els.loopCommitPrompt.value.trim(),
           conversation: els.loopConversation.value.trim(),
         }),
       });

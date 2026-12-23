@@ -8,5 +8,7 @@
   "maxCycles": 20,
   "dryRun": false,
   "activateApp": true,
-  "logPath": "watchdog.log"
+  "logPath": "watchdog.log",
+  "commitEvery": 10,
+  "commitPrompt": "本地有变更，提交推送git"
 }

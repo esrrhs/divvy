@@ -23,12 +23,20 @@ import (
 // exposes a small HTTP surface, mirroring /api/checkin.
 
 const (
-	loopGeminiDefaultLoops = 10
-	loopGeminiMaxLoops     = 200
+	loopGeminiDefaultLoops = 999
+	loopGeminiMaxLoops     = 9999
 	loopGeminiMaxLogLines  = 80
 	// loopGeminiStopGrace lets the helper notice its STOP file and exit
 	// cleanly before we fall back to killing the process.
 	loopGeminiStopGrace = 3 * time.Second
+)
+
+const (
+	// loopGeminiDefaultCommitEvery: after this many rounds, trigger
+	// Antigravity with the commit/push prompt. 0 disables the trigger.
+	loopGeminiDefaultCommitEvery  = 10
+	loopGeminiMaxCommitEvery      = 1000
+	loopGeminiDefaultCommitPrompt = "本地有变更，提交推送git"
 )
 
 var loopGeminiRound = regexp.MustCompile(`第 (\d+) 轮`)
@@ -39,6 +47,8 @@ type loopGeminiSnapshot struct {
 	Prompt       string   `json:"prompt,omitempty"`
 	Loops        int      `json:"loops"`
 	Completed    int      `json:"completed"`
+	CommitEvery  int      `json:"commit_every"`
+	CommitPrompt string   `json:"commit_prompt,omitempty"`
 	Conversation string   `json:"conversation,omitempty"`
 	StartedAt    string   `json:"started_at,omitempty"`
 	EndedAt      string   `json:"ended_at,omitempty"`
@@ -51,6 +61,8 @@ type loopGeminiJob struct {
 	id           string
 	prompt       string
 	loops        int
+	commitEvery  int
+	commitPrompt string
 	conversation string
 	binary       string
 	logPath      string
@@ -117,6 +129,8 @@ func (j *loopGeminiJob) snapshot() loopGeminiSnapshot {
 		Prompt:       j.prompt,
 		Loops:        j.loops,
 		Completed:    completed,
+		CommitEvery:  j.commitEvery,
+		CommitPrompt: j.commitPrompt,
 		Conversation: j.conversation,
 		Binary:       j.binary,
 		Error:        errText,
@@ -162,7 +176,13 @@ func (s *Server) handleGetLoopGemini(w http.ResponseWriter, _ *http.Request) {
 	job := s.loopGeminiJob
 	s.loopGeminiMu.Unlock()
 	if job == nil {
-		writeJSON(w, http.StatusOK, loopGeminiSnapshot{Running: false, Log: []string{}})
+		writeJSON(w, http.StatusOK, loopGeminiSnapshot{
+			Running:      false,
+			Loops:        loopGeminiDefaultLoops,
+			CommitEvery:  loopGeminiDefaultCommitEvery,
+			CommitPrompt: loopGeminiDefaultCommitPrompt,
+			Log:          []string{},
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, job.snapshot())
@@ -176,6 +196,8 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Prompt       string  `json:"prompt"`
 		Loops        int     `json:"loops"`
+		CommitEvery  *int    `json:"commit_every"`
+		CommitPrompt *string `json:"commit_prompt"`
 		Conversation *string `json:"conversation"`
 	}
 	if err := decodeBody(r, &req); err != nil {
@@ -194,6 +216,18 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 	if loops < 0 || loops > loopGeminiMaxLoops {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("循环次数需在 1~%d 之间", loopGeminiMaxLoops)})
 		return
+	}
+	commitEvery := loopGeminiDefaultCommitEvery
+	if req.CommitEvery != nil {
+		commitEvery = *req.CommitEvery
+	}
+	if commitEvery < 0 || commitEvery > loopGeminiMaxCommitEvery {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("提交间隔需在 0~%d 之间（0 = 关闭）", loopGeminiMaxCommitEvery)})
+		return
+	}
+	commitPrompt := loopGeminiDefaultCommitPrompt
+	if req.CommitPrompt != nil && strings.TrimSpace(*req.CommitPrompt) != "" {
+		commitPrompt = strings.TrimSpace(*req.CommitPrompt)
 	}
 	conversation := "游戏玩法设计评审"
 	if req.Conversation != nil {
@@ -233,6 +267,8 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 		"--log-path", logPath,
 		"--control-dir", controlDir,
 		"--conversation", conversation,
+		"--commit-every", strconv.Itoa(commitEvery),
+		"--commit-prompt", commitPrompt,
 	)
 	cmd := exec.Command(bin, args...)
 	// The helper writes watchdog.log itself; keep stdout/stderr separate so a
@@ -255,6 +291,8 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 		id:           id,
 		prompt:       prompt,
 		loops:        loops,
+		commitEvery:  commitEvery,
+		commitPrompt: commitPrompt,
 		conversation: conversation,
 		binary:       bin,
 		logPath:      logPath,

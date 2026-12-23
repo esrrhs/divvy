@@ -150,7 +150,15 @@
       </label>
       <label class="field">
         循环次数
-        <input type="number" id="loop-times" min="1" max="200" value="10">
+        <input type="number" id="loop-times" min="1" max="9999" value="999">
+      </label>
+      <label class="field">
+        每 N 轮完成后触发一次 Antigravity（0 = 关闭）
+        <input type="number" id="loop-commit-every" min="0" max="1000" value="10">
+      </label>
+      <label class="field">
+        Antigravity 提示词
+        <input type="text" id="loop-commit-prompt" value="本地有变更，提交推送git">
       </label>
       <label class="field">
         目标会话关键字（留空 = 不限制窗口）

@@ -32,7 +32,21 @@ struct Config: Codable {
     var dryRun: Bool = false
     var activateApp: Bool = true             // 发送前把 Gemini 切到前台
     var logPath: String = "watchdog.log"
+    // 每完成 N 轮，触发一次 Antigravity（0 = 关闭）。nil 时取默认 10。
+    var commitEvery: Int? = nil
+    var commitPrompt: String? = nil
+    var antigravityBundleID: String? = nil
+    // 相对 Antigravity 窗口宽高的比例坐标：[x, y]
+    var antigravityInputPoint: [Double]? = nil
+    var antigravitySendPoint: [Double]? = nil
 }
+
+let kDefaultCommitEvery = 10
+let kDefaultCommitPrompt = "本地有变更，提交推送git"
+let kDefaultAntigravityBundleID = "com.google.antigravity"
+// 由 1920x1089 全屏窗口实测：输入框中心 / 发送按钮中心
+let kDefaultAgInputPoint: [Double] = [0.469, 0.918]
+let kDefaultAgSendPoint: [Double] = [0.754, 0.951]
 
 // ---------------------------------------------------------------------------
 // 日志
@@ -275,6 +289,59 @@ func sendPrompt(_ cfg: Config) -> (Bool, String, String) {
 }
 
 // ---------------------------------------------------------------------------
+// Antigravity 触发（每 N 轮完成后提交推送）
+// ---------------------------------------------------------------------------
+func antigravityWindowRect(bundleID: String, ownerHint: String) -> CGRect? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    var best: CGRect? = nil
+    for w in list {
+        let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+        let layer = w[kCGWindowLayer as String] as? Int ?? -1
+        guard layer == 0, owner == ownerHint else { continue }
+        guard let b = w[kCGWindowBounds as String] as? [String: Any],
+              let x = b["X"] as? CGFloat, let y = b["Y"] as? CGFloat,
+              let ww = b["Width"] as? CGFloat, let hh = b["Height"] as? CGFloat,
+              ww > 200, hh > 200 else { continue }
+        let r = CGRect(x: x, y: y, width: ww, height: hh)
+        if best == nil || r.width * r.height > best!.width * best!.height { best = r }
+    }
+    return best
+}
+
+/// 在当前 Antigravity 窗口里输入 prompt 并发送。
+/// Antigravity 是 Electron 应用，AX 树读不到主区域，因此走"激活窗口 → 点击输入框 →
+/// Unicode 注入 → 点击发送按钮"的坐标方案（坐标按窗口宽高的比例，可配置）。
+func triggerAntigravity(_ cfg: Config, prompt: String) -> Bool {
+    let bundleID = cfg.antigravityBundleID ?? kDefaultAntigravityBundleID
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
+        log("⚠️ Antigravity 未运行（\(bundleID)），跳过触发")
+        return false
+    }
+    guard let rect = antigravityWindowRect(bundleID: bundleID, ownerHint: "Antigravity") else {
+        log("⚠️ 找不到 Antigravity 窗口，跳过触发")
+        return false
+    }
+    app.activate(options: [])
+    usleep(700_000)
+
+    let src = CGEventSource(stateID: .hidSystemState)
+    let inRatio = cfg.antigravityInputPoint ?? kDefaultAgInputPoint
+    let sendRatio = cfg.antigravitySendPoint ?? kDefaultAgSendPoint
+    let inputPoint = CGPoint(x: rect.minX + rect.width * CGFloat(inRatio[0]),
+                             y: rect.minY + rect.height * CGFloat(inRatio[1]))
+    click(inputPoint)
+    usleep(300_000)
+    typeUnicode(src, prompt)
+    usleep(400_000)
+    let sendPoint = CGPoint(x: rect.minX + rect.width * CGFloat(sendRatio[0]),
+                            y: rect.minY + rect.height * CGFloat(sendRatio[1]))
+    click(sendPoint)
+    usleep(300_000)
+    log("📦 已向 Antigravity 发送：「\(prompt)」")
+    return true
+}
+
+// ---------------------------------------------------------------------------
 // 状态诊断输出
 // ---------------------------------------------------------------------------
 func printStatus(_ s: Snapshot, _ cfg: Config) {
@@ -302,11 +369,14 @@ func printStatus(_ s: Snapshot, _ cfg: Config) {
 // ---------------------------------------------------------------------------
 // 配置 / main
 // ---------------------------------------------------------------------------
+var wantTestAg = false
+
 func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     let base = NSString(string: CommandLine.arguments[0]).deletingLastPathComponent
     var path = base + "/config.json"
     var wantStatus = false, cliDry = false
     var cliPrompt: String?, cliMaxCycles: Int?, cliLogPath: String?, cliConversation: String?, cliControlDir: String?
+    var cliCommitEvery: Int?, cliCommitPrompt: String?
     var i = 1
     while i < args.count {
         switch args[i] {
@@ -318,6 +388,9 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
         case "--log-path": if i + 1 < args.count { cliLogPath = args[i + 1]; i += 1 }
         case "--conversation": if i + 1 < args.count { cliConversation = args[i + 1]; i += 1 }
         case "--control-dir": if i + 1 < args.count { cliControlDir = args[i + 1]; i += 1 }
+        case "--commit-every": if i + 1 < args.count { cliCommitEvery = Int(args[i + 1]); i += 1 }
+        case "--commit-prompt": if i + 1 < args.count { cliCommitPrompt = args[i + 1]; i += 1 }
+        case "--test-antigravity": wantTestAg = true
         case "--help", "-h":
             print("""
             用法: gemini-watchdog [--config <path>] [--status] [--dry-run]
@@ -330,6 +403,9 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
               --log-path    覆盖日志路径
               --conversation 覆盖目标会话关键字（空串 = 不限窗口）
               --control-dir  PAUSE/STOP 控制文件所在目录（默认程序目录）
+              --commit-every 每完成 N 轮触发一次 Antigravity（0 = 关闭，默认 10）
+              --commit-prompt 触发 Antigravity 时发送的 prompt（默认「本地有变更，提交推送git」）
+              --test-antigravity 立即向 Antigravity 发送一次 commitPrompt 后退出（测试用）
               (无参数)       正常运行：AI 一做完就自动发送 prompt
 
             控制文件（放在程序同目录）：
@@ -349,6 +425,8 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     if let n = cliMaxCycles, n >= 0 { cfg.maxCycles = n }
     if let l = cliLogPath, !l.isEmpty { cfg.logPath = l }
     if let c = cliConversation { cfg.conversationKeyword = c }
+    if let every = cliCommitEvery { cfg.commitEvery = every }
+    if let p = cliCommitPrompt { cfg.commitPrompt = p }
     if !cfg.logPath.hasPrefix("/") { cfg.logPath = base + "/" + cfg.logPath }
     return (cfg, base, wantStatus, cliControlDir)
 }
@@ -370,9 +448,17 @@ if wantStatus {
     exit(0)
 }
 
+if wantTestAg {
+    let cp = cfg.commitPrompt ?? kDefaultCommitPrompt
+    log("🧪 测试模式：向 Antigravity 发送「\(cp)」")
+    let ok = triggerAntigravity(cfg, prompt: cp)
+    log(ok ? "🧪 测试完成" : "🧪 测试失败")
+    exit(ok ? 0 : 1)
+}
+
 let pauseFile = controlDir + "/PAUSE"
 let stopFile  = controlDir + "/STOP"
-log("🚀 启动 | prompt=\(cfg.prompt) | 轮询=\(cfg.pollIntervalSec)s 空闲稳定=\(cfg.idleStableSec)s 上限=\(cfg.maxCycles == 0 ? "不限" : "\(cfg.maxCycles)轮") | dryRun=\(cfg.dryRun)")
+log("🚀 启动 | prompt=\(cfg.prompt) | 轮询=\(cfg.pollIntervalSec)s 空闲稳定=\(cfg.idleStableSec)s 上限=\(cfg.maxCycles == 0 ? "不限" : "\(cfg.maxCycles)轮") | 每\(cfg.commitEvery ?? kDefaultCommitEvery)轮提交→Antigravity:\(cfg.commitEvery == 0 ? "关" : "开") | dryRun=\(cfg.dryRun)")
 
 var idleSince: Date? = nil
 var cycles = 0
@@ -382,6 +468,9 @@ var awaitSince: Date? = nil
 var consecutiveFailures = 0
 var lastGenerating: Bool? = nil
 var lastCacheRefresh = Date()
+var lastCommitCycle = 0
+let commitEvery = cfg.commitEvery ?? kDefaultCommitEvery
+let commitPrompt = cfg.commitPrompt ?? kDefaultCommitPrompt
 
 signal(SIGINT)  { _ in log("🛑 收到 SIGINT，退出"); exit(0) }
 signal(SIGTERM) { _ in log("🛑 收到 SIGTERM，退出"); exit(0) }
@@ -416,7 +505,20 @@ while true {
 
         if lastGenerating != s.generating {
             log("\(s.generating ? "🟢 AI 开始生成" : "🔵 AI 本轮结束（stop_button 消失）") | 会话状态=\(s.conversationState)")
+            let justEnded = (lastGenerating == true && !s.generating)
             lastGenerating = s.generating
+            // 每完成 commitEvery 轮，在窗口里给 Antigravity 发一次提交推送 prompt
+            if justEnded, commitEvery > 0, cycles > 0, cycles % commitEvery == 0, cycles != lastCommitCycle {
+                lastCommitCycle = cycles
+                log("📦 第 \(cycles) 轮完成（每 \(commitEvery) 轮触发）→ 触发 Antigravity：「\(commitPrompt)」")
+                _ = triggerAntigravity(cfg, prompt: commitPrompt)
+                // 触发后把焦点还给 Gemini，免得影响后续轮次
+                if cfg.activateApp {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: kBundleID).first?
+                        .activate(options: [])
+                    usleep(300_000)
+                }
+            }
         }
 
         // 发送后确认：必须看到 stop_button 出现，否则视为发送失败（限额/报错）
