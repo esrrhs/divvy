@@ -23,7 +23,7 @@ let kStopDesc = "停止回答"
 
 struct Config: Codable {
     var prompt: String = "继续review系统玩法设计，然后修复问题"
-    var conversationKeyword: String = "游戏玩法设计评审"
+    var conversationKeyword: String = ""
     var pollIntervalSec: Double = 2.0
     var idleStableSec: Double = 8.0          // 空闲持续多久才判定"做完了"
     var startTimeoutSec: Double = 60.0       // 发送后多久没出现 stop_button 视为失败
@@ -35,13 +35,16 @@ struct Config: Codable {
     // 每完成 N 轮，触发一次 Antigravity（0 = 关闭）。nil 时取默认 10。
     var commitEvery: Int? = nil
     var commitPrompt: String? = nil
+    // 每完成 N 轮，新开一个 Gemini 会话（0 = 不新开）。nil 时取默认 3。
+    var newSessionEvery: Int? = nil
     var antigravityBundleID: String? = nil
     // 相对 Antigravity 窗口宽高的比例坐标：[x, y]
     var antigravityInputPoint: [Double]? = nil
     var antigravitySendPoint: [Double]? = nil
 }
 
-let kDefaultCommitEvery = 10
+let kDefaultCommitEvery = 5
+let kDefaultNewSessionEvery = 3
 let kDefaultCommitPrompt = "本地有变更，提交推送git"
 let kDefaultAntigravityBundleID = "com.google.antigravity"
 // 由 1920x1089 全屏窗口实测：输入框中心 / 发送按钮中心
@@ -180,7 +183,17 @@ func takeSnapshot() -> Snapshot {
     guard NSRunningApplication.runningApplications(withBundleIdentifier: kBundleID).first != nil else { return s }
     s.appRunning = true
     if cache.container == nil { s.cacheOK = buildCache() } else { s.cacheOK = true }
-    guard let cont = cache.container else { return s }
+    guard let cont = cache.container else {
+        // 可能停在「新对话」页（输入框 desc=分配任务，布局与普通会话不同）。
+        // 暴露该输入框让状态机继续运行，以便重试新开会话流程。
+        if let r = geminiRoot(),
+           let n = findNode(r, maxNodes: 4000, { $0.role == "AXTextArea" && $0.desc == "分配任务" }) {
+            s.inputEl = n.el
+            s.inputValue = n.value
+            s.cacheOK = true
+        }
+        return s
+    }
 
     if let w = cache.windowEl { s.windowTitle = str(w, kAXTitleAttribute) }
     if let cb = cache.conversationButton { s.conversationState = str(cb, kAXDescriptionAttribute) }
@@ -342,6 +355,153 @@ func triggerAntigravity(_ cfg: Config, prompt: String) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
+// 新会话（每 N 轮换新会话，避免单会话上下文过长烧 token）
+// ---------------------------------------------------------------------------
+func geminiRoot() -> AXUIElement? {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: kBundleID).first else { return nil }
+    return AXUIElementCreateApplication(app.processIdentifier)
+}
+func findNode(_ root: AXUIElement, maxNodes: Int = 5000, _ match: (AXNode) -> Bool) -> AXNode? {
+    var found: AXNode?
+    fullWalk(root, maxNodes: maxNodes) { node, _ in
+        if found == nil && match(node) { found = node }
+    }
+    return found
+}
+func centerOf(_ n: AXNode) -> CGPoint? {
+    guard let p = n.pos, let z = n.size else { return nil }
+    return CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2)
+}
+func waitUntil(_ seconds: Double, interval: Double = 0.25, _ cond: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+        if cond() { return true }
+        usleep(UInt32(interval * 1_000_000))
+    }
+    return cond()
+}
+func isNewConvInput(_ n: AXNode) -> Bool {
+    return n.role == "AXTextArea" && (n.desc == "分配任务" || n.desc == "接下来做什么？")
+}
+
+/// 新开一个 Gemini 会话并在里发送 prompt：
+///   1) 点「发起新对话」
+///   2) 若输入框不是「分配任务」则点「任务」切到任务模式
+///   3) 若文件夹未选 1627_ming_dynasty，点「文件夹」→ 选菜单最上面的 1627
+///   4) 点击输入框 → ⌘A/Delete 清空 → 真实键盘输入 prompt → Return 发送
+/// 注意：必须用真实键盘输入 + Return；AXSetValue + 按钮 press 在“新对话”页会被并回旧会话。
+func newSessionAndSend(_ cfg: Config, prompt: String) -> Bool {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: kBundleID).first else {
+        log("⚠️ 新开会话失败：Gemini 未运行"); return false
+    }
+    // 点击是全局坐标的，必须先把 Gemini 切到前台，否则点会落到别的应用上
+    app.activate(options: [])
+    usleep(500_000)
+    // 1) 发起新对话
+    guard let r1 = geminiRoot(),
+          let newBtn = findNode(r1, { $0.role == "AXButton" && $0.desc == "发起新对话" }) else {
+        log("⚠️ 新开会话失败：找不到「发起新对话」按钮"); return false
+    }
+    _ = AXUIElementPerformAction(newBtn.el, kAXPressAction as CFString)
+    usleep(1_300_000)
+
+    // 2) 等新对话页输入框出现
+    var inputNode: AXNode? = nil
+    let appeared = waitUntil(5.0) {
+        inputNode = geminiRoot().flatMap { findNode($0, maxNodes: 4000, isNewConvInput) }
+        return inputNode != nil
+    }
+    guard appeared, let inp = inputNode else {
+        log("⚠️ 新开会话失败：等待新对话页输入框超时"); return false
+    }
+
+    // 3) 切到任务模式（输入框 desc == 分配任务 即任务模式）
+    if inp.desc != "分配任务" {
+        if let r = geminiRoot(), let taskBtn = findNode(r, { $0.ident == "chat-input-mode-assign" }) {
+            _ = AXUIElementPerformAction(taskBtn.el, kAXPressAction as CFString)
+            usleep(800_000)
+        } else {
+            log("⚠️ 新开会话：找不到「任务」切换按钮，继续")
+        }
+    }
+
+    // 4) 文件夹：已选中 1627 则跳过；否则点「文件夹」→ 点菜单最上面的 1627_ming_dynasty
+    var selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "1627_ming_dynasty" }) } != nil
+    if !selected {
+        for attempt in 1...3 {
+            app.activate(options: [])
+            usleep(250_000)
+            guard let r = geminiRoot(),
+                  let chip = findNode(r, { $0.role == "AXButton" && ($0.desc == "文件夹" || $0.desc == "1627_ming_dynasty") }),
+                  let cp = centerOf(chip) else {
+                log("⚠️ 新开会话：找不到「文件夹」按钮（第 \(attempt) 次）")
+                continue
+            }
+            click(cp)
+            // 菜单是异步弹出的，轮询等 AXMenuItem 出现（最长 2.5s）
+            var itemPoint: CGPoint? = nil
+            _ = waitUntil(2.5, interval: 0.15) {
+                guard let r2 = geminiRoot(),
+                      let item = findNode(r2, { $0.role == "AXMenuItem" && ($0.title == "1627_ming_dynasty" || $0.desc == "1627_ming_dynasty") }),
+                      let ip = centerOf(item) else { return false }
+                itemPoint = ip
+                return true
+            }
+            if let ip = itemPoint {
+                click(ip)
+                usleep(600_000)
+            }
+            selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "1627_ming_dynasty" }) } != nil
+            if selected { break }
+            log("⚠️ 新开会话：文件夹菜单里找不到 1627_ming_dynasty（第 \(attempt) 次）")
+            // 若菜单仍开着，先按 Esc 关掉，下一轮重点
+            postKey(CGEventSource(stateID: .hidSystemState), 0x35)
+            usleep(300_000)
+        }
+        if !selected {
+            log("⚠️ 新开会话失败：3 次都没能选中 1627_ming_dynasty 文件夹，放弃本轮（不发送）")
+            return false
+        }
+    }
+
+    // 5) 填 prompt 并按发送按钮
+    //    注意：新对话页必须用 AXSetValue 填值（真实键盘 Unicode 注入对 Electron 输入框无效），
+    //    填值后右下角出现 id=send_button，AXPress 它才会真正新建会话。
+    guard let r3 = geminiRoot(), let inp2 = findNode(r3, maxNodes: 4000, isNewConvInput) else {
+        log("⚠️ 新开会话：发送前找不到输入框"); return false
+    }
+    let setRes = AXUIElementSetAttributeValue(inp2.el, kAXValueAttribute as CFString, prompt as CFTypeRef)
+    usleep(400_000)
+    let filled = (geminiRoot().flatMap { findNode($0, maxNodes: 4000, isNewConvInput) }?.value ?? "") == prompt
+    if setRes != .success || !filled {
+        log("⚠️ 新开会话失败：输入框写入 prompt 失败（setValue=\(setRes.rawValue) filled=\(filled)）"); return false
+    }
+    var pressed = false
+    if let r4 = geminiRoot(),
+       let btn = findNode(r4, { $0.ident == "send_button" || ($0.role == "AXButton" && $0.desc == "提交") }) {
+        pressed = (AXUIElementPerformAction(btn.el, kAXPressAction as CFString) == .success)
+    }
+    if !pressed {
+        log("⚠️ 新开会话：找不到/按不动发送按钮，改用回车"); 
+        app.activate(options: []); usleep(200_000)
+        postKey(CGEventSource(stateID: .hidSystemState), 0x24)
+    }
+    usleep(1_500_000)
+
+    // 6) 校验：AI 开始生成（stop_button）或窗口不再是「新对话」
+    var ok = false
+    _ = waitUntil(4.0, interval: 0.3) {
+        if let r5 = geminiRoot(),
+           let stop = findNode(r5, { $0.ident == "stop_button" || $0.desc == "停止回答" }) { _ = stop; ok = true; return true }
+        if let w = geminiRoot().flatMap({ findNode($0, { $0.role == "AXWindow" && $0.title.hasPrefix("Gemini") }) }),
+           !w.title.contains("新对话") { ok = true; return true }
+        return false
+    }
+    log("🆕 新会话已发起（\(ok ? "已生效" : "未确认生效")）| prompt=\(prompt)")
+    return ok
+}
+
+// ---------------------------------------------------------------------------
 // 状态诊断输出
 // ---------------------------------------------------------------------------
 func printStatus(_ s: Snapshot, _ cfg: Config) {
@@ -376,7 +536,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     var path = base + "/config.json"
     var wantStatus = false, cliDry = false
     var cliPrompt: String?, cliMaxCycles: Int?, cliLogPath: String?, cliConversation: String?, cliControlDir: String?
-    var cliCommitEvery: Int?, cliCommitPrompt: String?
+    var cliCommitEvery: Int?, cliCommitPrompt: String?, cliNewSessionEvery: Int?
     var i = 1
     while i < args.count {
         switch args[i] {
@@ -390,6 +550,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
         case "--control-dir": if i + 1 < args.count { cliControlDir = args[i + 1]; i += 1 }
         case "--commit-every": if i + 1 < args.count { cliCommitEvery = Int(args[i + 1]); i += 1 }
         case "--commit-prompt": if i + 1 < args.count { cliCommitPrompt = args[i + 1]; i += 1 }
+        case "--new-session-every": if i + 1 < args.count { cliNewSessionEvery = Int(args[i + 1]); i += 1 }
         case "--test-antigravity": wantTestAg = true
         case "--help", "-h":
             print("""
@@ -405,6 +566,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
               --control-dir  PAUSE/STOP 控制文件所在目录（默认程序目录）
               --commit-every 每完成 N 轮触发一次 Antigravity（0 = 关闭，默认 10）
               --commit-prompt 触发 Antigravity 时发送的 prompt（默认「本地有变更，提交推送git」）
+              --new-session-every 每完成 N 轮新开一个 Gemini 会话（0 = 不新开，默认 3）
               --test-antigravity 立即向 Antigravity 发送一次 commitPrompt 后退出（测试用）
               (无参数)       正常运行：AI 一做完就自动发送 prompt
 
@@ -427,6 +589,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     if let c = cliConversation { cfg.conversationKeyword = c }
     if let every = cliCommitEvery { cfg.commitEvery = every }
     if let p = cliCommitPrompt { cfg.commitPrompt = p }
+    if let ns = cliNewSessionEvery { cfg.newSessionEvery = ns }
     if !cfg.logPath.hasPrefix("/") { cfg.logPath = base + "/" + cfg.logPath }
     return (cfg, base, wantStatus, cliControlDir)
 }
@@ -456,9 +619,19 @@ if wantTestAg {
     exit(ok ? 0 : 1)
 }
 
+if CommandLine.arguments.contains("--test-new-session") {
+    log("🧪 测试模式：走一遍新开会话流程")
+    let ok = newSessionAndSend(cfg, prompt: cfg.prompt)
+    log(ok ? "🧪 test-new-session OK" : "🧪 test-new-session FAILED")
+    exit(ok ? 0 : 1)
+}
+
 let pauseFile = controlDir + "/PAUSE"
 let stopFile  = controlDir + "/STOP"
-log("🚀 启动 | prompt=\(cfg.prompt) | 轮询=\(cfg.pollIntervalSec)s 空闲稳定=\(cfg.idleStableSec)s 上限=\(cfg.maxCycles == 0 ? "不限" : "\(cfg.maxCycles)轮") | 每\(cfg.commitEvery ?? kDefaultCommitEvery)轮提交→Antigravity:\(cfg.commitEvery == 0 ? "关" : "开") | dryRun=\(cfg.dryRun)")
+let commitEvery = cfg.commitEvery ?? kDefaultCommitEvery
+let commitPrompt = cfg.commitPrompt ?? kDefaultCommitPrompt
+let newSessionEvery = cfg.newSessionEvery ?? kDefaultNewSessionEvery
+log("🚀 启动 | prompt=\(cfg.prompt) | 轮询=\(cfg.pollIntervalSec)s 空闲稳定=\(cfg.idleStableSec)s 上限=\(cfg.maxCycles == 0 ? "不限" : "\(cfg.maxCycles)轮") | 每\(commitEvery)轮提交→Antigravity:\(commitEvery == 0 ? "关" : "开") | 每\(newSessionEvery)轮新开会话:\(newSessionEvery == 0 ? "关" : "开") | dryRun=\(cfg.dryRun)")
 
 var idleSince: Date? = nil
 var cycles = 0
@@ -469,8 +642,7 @@ var consecutiveFailures = 0
 var lastGenerating: Bool? = nil
 var lastCacheRefresh = Date()
 var lastCommitCycle = 0
-let commitEvery = cfg.commitEvery ?? kDefaultCommitEvery
-let commitPrompt = cfg.commitPrompt ?? kDefaultCommitPrompt
+var lastNewSessionCycle = 0
 
 signal(SIGINT)  { _ in log("🛑 收到 SIGINT，退出"); exit(0) }
 signal(SIGTERM) { _ in log("🛑 收到 SIGTERM，退出"); exit(0) }
@@ -556,9 +728,26 @@ while true {
                     idleSince = nil; usleep(UInt32(cfg.pollIntervalSec * 1_000_000)); return
                 }
                 let round = cycles + 1
+                let needNewSession = newSessionEvery > 0 && cycles > 0 && cycles % newSessionEvery == 0 && cycles != lastNewSessionCycle
                 if cfg.dryRun {
-                    log("🧪 [DRY-RUN] 第 \(round) 轮：AI 已空闲 \(Int(idleFor))s，将发送「\(cfg.prompt)」（未实际发送）")
+                    log("🧪 [DRY-RUN] 第 \(round) 轮：AI 已空闲 \(Int(idleFor))s，将发送「\(cfg.prompt)」（未实际发送）\(needNewSession ? "（将新开会话）" : "")")
                     cycles = round; lastSentAt = Date(); idleSince = nil
+                } else if needNewSession {
+                    log("🆕 已完成 \(cycles) 轮（每 \(newSessionEvery) 轮换新会话）→ 新开会话并发送第 \(round) 轮")
+                    let ok = newSessionAndSend(cfg, prompt: cfg.prompt)
+                    if ok {
+                        lastNewSessionCycle = cycles
+                        cycles = round; lastSentAt = Date()
+                        awaitingStart = true; awaitSince = Date()
+                        consecutiveFailures = 0
+                        // 新会话页发送后会回到标准布局，重建缓存
+                        cache = AXCache(); _ = buildCache()
+                    } else {
+                        log("   ❌ 新开会话失败，本轮未发送（稍后重试）")
+                        consecutiveFailures += 1
+                        if consecutiveFailures >= 4 { log("🛑 新开会话连续失败 4 次，停止"); exit(1) }
+                    }
+                    idleSince = nil
                 } else {
                     log("📤 第 \(round) 轮：AI 已空闲 \(Int(idleFor))s，发送「\(cfg.prompt)」")
                     let (ok, fill, send) = sendPrompt(cfg)

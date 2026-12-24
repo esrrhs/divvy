@@ -45,6 +45,7 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		`id="btn-checkin"`, `id="modal-checkin"`, `id="checkin-list"`,
 		`id="btn-loop-gemini"`, `id="modal-loop-gemini"`, `id="loop-prompt"`,
 		`id="loop-times"`, `id="loop-commit-every"`, `id="loop-commit-prompt"`,
+		`id="loop-new-session-every"`,
 		`id="btn-loop-start"`, `id="loop-log"`,
 		`/app.css`, `/app.js`, "新对话",
 	} {
@@ -77,7 +78,7 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		"data-copy", "navigator.clipboard", "conv-search",
 		"/api/checkin", "/api/accessibility-settings", "btn-checkin-start", "checkin-list",
 		"/api/loop-gemini", "btn-loop-start", "loop-times", "loop-commit-every",
-		"loop-commit-prompt", "loop-log",
+		"loop-commit-prompt", "loop-new-session-every", "loop-log",
 	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("app.js missing %q", needle)

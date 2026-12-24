@@ -51,6 +51,7 @@
     loopTimes: $("loop-times"),
     loopCommitEvery: $("loop-commit-every"),
     loopCommitPrompt: $("loop-commit-prompt"),
+    loopNewSessionEvery: $("loop-new-session-every"),
     loopConversation: $("loop-conversation"),
     loopSummary: $("loop-summary"),
     loopError: $("loop-error"),
@@ -631,6 +632,7 @@
     els.loopTimes.disabled = running;
     els.loopCommitEvery.disabled = running;
     els.loopCommitPrompt.disabled = running;
+    els.loopNewSessionEvery.disabled = running;
     els.loopConversation.disabled = running;
     if (!job || (!job.id && !running)) {
       els.loopSummary.textContent = "尚未运行。";
@@ -642,6 +644,7 @@
       ? "运行中 · 已发送 " + done + "/" + total + " 轮"
       : "已结束 · 共发送 " + done + "/" + total + " 轮";
     if (job.commit_every > 0) text += " · 每 " + job.commit_every + " 轮触发 Antigravity：\"" + (job.commit_prompt || "") + "\"";
+    if (job.new_session_every > 0) text += " · 每 " + job.new_session_every + " 轮新开会话";
     if (job.prompt) text += " · 提示词：" + job.prompt;
     if (job.error) text += " · 错误：" + job.error;
     els.loopSummary.textContent = text;
@@ -670,9 +673,10 @@
     if (!els.loopPrompt.value.trim()) {
       els.loopPrompt.value = "继续review系统玩法设计，然后修复问题";
     }
-    if (!els.loopTimes.value) els.loopTimes.value = 50;
-    if (!els.loopCommitEvery.value) els.loopCommitEvery.value = 10;
+    if (!els.loopTimes.value) els.loopTimes.value = 30;
+    if (!els.loopCommitEvery.value) els.loopCommitEvery.value = 5;
     if (!els.loopCommitPrompt.value.trim()) els.loopCommitPrompt.value = "本地有变更，提交推送git";
+    if (!els.loopNewSessionEvery.value) els.loopNewSessionEvery.value = 3;
     try {
       const job = await api("/api/loop-gemini");
       renderLoopJob(job);
@@ -691,7 +695,7 @@
       els.loopError.hidden = false;
       return;
     }
-    const loops = Number(els.loopTimes.value) || 10;
+    const loops = Number(els.loopTimes.value) || 30;
     els.loopStart.disabled = true;
     try {
       const job = await api("/api/loop-gemini", {
@@ -701,6 +705,7 @@
           loops: loops,
           commit_every: Number(els.loopCommitEvery.value) || 0,
           commit_prompt: els.loopCommitPrompt.value.trim(),
+          new_session_every: Number(els.loopNewSessionEvery.value) || 0,
           conversation: els.loopConversation.value.trim(),
         }),
       });

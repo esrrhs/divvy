@@ -86,12 +86,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .field.inline { flex-direction: row; align-items: center; gap: 8px; margin: 0; }
 .field input, .field select, .field textarea, #backend-select { background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; }
 .field textarea { resize: vertical; line-height: 1.5; }
-.loop-log { max-height: 240px; overflow: auto; background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 10px 0 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+.loop-log { max-height: 160px; overflow: auto; background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 10px 0 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row input { flex: 1; background: var(--bg); color: var(--title); border: 1px solid var(--border); border-radius: 8px; padding: 7px 8px; font: inherit; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 10; }
 .modal[hidden], [hidden] { display: none !important; }
 .modal-card { width: min(640px, 92vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+/* Tall modals (Loop Gemini): body scrolls, action buttons stay pinned at the bottom. */
+.modal-card-stack { display: flex; flex-direction: column; max-height: 86vh; overflow: hidden; }
+.modal-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
+.modal-card-stack .modal-actions { flex: 0 0 auto; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .modal-card h2 { margin: 0 0 8px; color: var(--title); font-size: 18px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .error { color: var(--danger); margin: 8px 0 0; }

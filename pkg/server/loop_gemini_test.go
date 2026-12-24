@@ -75,6 +75,8 @@ func TestLoopGeminiValidatesRequest(t *testing.T) {
 		{"too many loops", `{"prompt":"go","loops":100000}`},
 		{"negative commit every", `{"prompt":"go","loops":1,"commit_every":-1}`},
 		{"too large commit every", `{"prompt":"go","loops":1,"commit_every":100000}`},
+		{"negative new session every", `{"prompt":"go","loops":1,"new_session_every":-1}`},
+		{"too large new session every", `{"prompt":"go","loops":1,"new_session_every":100000}`},
 		{"unknown field", `{"prompt":"go","loops":1,"nope":true}`},
 	}
 	for _, c := range cases {

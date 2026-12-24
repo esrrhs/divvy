@@ -23,7 +23,7 @@ import (
 // exposes a small HTTP surface, mirroring /api/checkin.
 
 const (
-	loopGeminiDefaultLoops = 50
+	loopGeminiDefaultLoops = 30
 	loopGeminiMaxLoops     = 9999
 	loopGeminiMaxLogLines  = 80
 	// loopGeminiStopGrace lets the helper notice its STOP file and exit
@@ -34,40 +34,50 @@ const (
 const (
 	// loopGeminiDefaultCommitEvery: after this many rounds, trigger
 	// Antigravity with the commit/push prompt. 0 disables the trigger.
-	loopGeminiDefaultCommitEvery  = 10
+	loopGeminiDefaultCommitEvery  = 5
 	loopGeminiMaxCommitEvery      = 1000
 	loopGeminiDefaultCommitPrompt = "本地有变更，提交推送git"
+)
+
+const (
+	// loopGeminiDefaultNewSessionEvery: after this many rounds, open a
+	// fresh Gemini conversation to keep context (and token cost) small.
+	// 0 disables opening new sessions.
+	loopGeminiDefaultNewSessionEvery = 3
+	loopGeminiMaxNewSessionEvery     = 1000
 )
 
 var loopGeminiRound = regexp.MustCompile(`第 (\d+) 轮`)
 
 type loopGeminiSnapshot struct {
-	ID           string   `json:"id"`
-	Running      bool     `json:"running"`
-	Prompt       string   `json:"prompt,omitempty"`
-	Loops        int      `json:"loops"`
-	Completed    int      `json:"completed"`
-	CommitEvery  int      `json:"commit_every"`
-	CommitPrompt string   `json:"commit_prompt,omitempty"`
-	Conversation string   `json:"conversation,omitempty"`
-	StartedAt    string   `json:"started_at,omitempty"`
-	EndedAt      string   `json:"ended_at,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	Binary       string   `json:"binary,omitempty"`
-	Log          []string `json:"log"`
+	ID              string   `json:"id"`
+	Running         bool     `json:"running"`
+	Prompt          string   `json:"prompt,omitempty"`
+	Loops           int      `json:"loops"`
+	Completed       int      `json:"completed"`
+	CommitEvery     int      `json:"commit_every"`
+	CommitPrompt    string   `json:"commit_prompt,omitempty"`
+	NewSessionEvery int      `json:"new_session_every"`
+	Conversation    string   `json:"conversation,omitempty"`
+	StartedAt       string   `json:"started_at,omitempty"`
+	EndedAt         string   `json:"ended_at,omitempty"`
+	Error           string   `json:"error,omitempty"`
+	Binary          string   `json:"binary,omitempty"`
+	Log             []string `json:"log"`
 }
 
 type loopGeminiJob struct {
-	id           string
-	prompt       string
-	loops        int
-	commitEvery  int
-	commitPrompt string
-	conversation string
-	binary       string
-	logPath      string
-	controlDir   string
-	cmd          *exec.Cmd
+	id              string
+	prompt          string
+	loops           int
+	commitEvery     int
+	commitPrompt    string
+	newSessionEvery int
+	conversation    string
+	binary          string
+	logPath         string
+	controlDir      string
+	cmd             *exec.Cmd
 
 	mu      sync.Mutex
 	running bool
@@ -124,17 +134,18 @@ func (j *loopGeminiJob) snapshot() loopGeminiSnapshot {
 	j.mu.Unlock()
 	logLines, completed := j.readLog()
 	s := loopGeminiSnapshot{
-		ID:           j.id,
-		Running:      running,
-		Prompt:       j.prompt,
-		Loops:        j.loops,
-		Completed:    completed,
-		CommitEvery:  j.commitEvery,
-		CommitPrompt: j.commitPrompt,
-		Conversation: j.conversation,
-		Binary:       j.binary,
-		Error:        errText,
-		Log:          logLines,
+		ID:              j.id,
+		Running:         running,
+		Prompt:          j.prompt,
+		Loops:           j.loops,
+		Completed:       completed,
+		CommitEvery:     j.commitEvery,
+		CommitPrompt:    j.commitPrompt,
+		NewSessionEvery: j.newSessionEvery,
+		Conversation:    j.conversation,
+		Binary:          j.binary,
+		Error:           errText,
+		Log:             logLines,
 	}
 	if !started.IsZero() {
 		s.StartedAt = started.Format(time.RFC3339)
@@ -177,11 +188,12 @@ func (s *Server) handleGetLoopGemini(w http.ResponseWriter, _ *http.Request) {
 	s.loopGeminiMu.Unlock()
 	if job == nil {
 		writeJSON(w, http.StatusOK, loopGeminiSnapshot{
-			Running:      false,
-			Loops:        loopGeminiDefaultLoops,
-			CommitEvery:  loopGeminiDefaultCommitEvery,
-			CommitPrompt: loopGeminiDefaultCommitPrompt,
-			Log:          []string{},
+			Running:         false,
+			Loops:           loopGeminiDefaultLoops,
+			CommitEvery:     loopGeminiDefaultCommitEvery,
+			CommitPrompt:    loopGeminiDefaultCommitPrompt,
+			NewSessionEvery: loopGeminiDefaultNewSessionEvery,
+			Log:             []string{},
 		})
 		return
 	}
@@ -194,11 +206,12 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Prompt       string  `json:"prompt"`
-		Loops        int     `json:"loops"`
-		CommitEvery  *int    `json:"commit_every"`
-		CommitPrompt *string `json:"commit_prompt"`
-		Conversation *string `json:"conversation"`
+		Prompt          string  `json:"prompt"`
+		Loops           int     `json:"loops"`
+		CommitEvery     *int    `json:"commit_every"`
+		CommitPrompt    *string `json:"commit_prompt"`
+		NewSessionEvery *int    `json:"new_session_every"`
+		Conversation    *string `json:"conversation"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -229,7 +242,15 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 	if req.CommitPrompt != nil && strings.TrimSpace(*req.CommitPrompt) != "" {
 		commitPrompt = strings.TrimSpace(*req.CommitPrompt)
 	}
-	conversation := "游戏玩法设计评审"
+	newSessionEvery := loopGeminiDefaultNewSessionEvery
+	if req.NewSessionEvery != nil {
+		newSessionEvery = *req.NewSessionEvery
+	}
+	if newSessionEvery < 0 || newSessionEvery > loopGeminiMaxNewSessionEvery {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("新开会话间隔需在 0~%d 之间（0 = 关闭）", loopGeminiMaxNewSessionEvery)})
+		return
+	}
+	conversation := ""
 	if req.Conversation != nil {
 		conversation = strings.TrimSpace(*req.Conversation)
 	}
@@ -269,6 +290,7 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 		"--conversation", conversation,
 		"--commit-every", strconv.Itoa(commitEvery),
 		"--commit-prompt", commitPrompt,
+		"--new-session-every", strconv.Itoa(newSessionEvery),
 	)
 	cmd := exec.Command(bin, args...)
 	// The helper writes watchdog.log itself; keep stdout/stderr separate so a
@@ -288,18 +310,19 @@ func (s *Server) handleStartLoopGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := &loopGeminiJob{
-		id:           id,
-		prompt:       prompt,
-		loops:        loops,
-		commitEvery:  commitEvery,
-		commitPrompt: commitPrompt,
-		conversation: conversation,
-		binary:       bin,
-		logPath:      logPath,
-		controlDir:   controlDir,
-		cmd:          cmd,
-		running:      true,
-		started:      time.Now(),
+		id:              id,
+		prompt:          prompt,
+		loops:           loops,
+		commitEvery:     commitEvery,
+		commitPrompt:    commitPrompt,
+		newSessionEvery: newSessionEvery,
+		conversation:    conversation,
+		binary:          bin,
+		logPath:         logPath,
+		controlDir:      controlDir,
+		cmd:             cmd,
+		running:         true,
+		started:         time.Now(),
 	}
 	s.loopGeminiJob = job
 	s.loopGeminiMu.Unlock()
