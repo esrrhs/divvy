@@ -671,7 +671,7 @@
     els.loopStart.textContent = "开始循环";
     els.modalLoop.hidden = false;
     if (!els.loopPrompt.value.trim()) {
-      els.loopPrompt.value = "继续review系统玩法设计，然后修复问题";
+      els.loopPrompt.value = "继续review整个游戏，然后修复问题";
     }
     if (!els.loopTimes.value) els.loopTimes.value = 30;
     if (!els.loopCommitEvery.value) els.loopCommitEvery.value = 5;

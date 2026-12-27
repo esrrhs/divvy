@@ -1,5 +1,5 @@
 {
-  "prompt": "继续review系统玩法设计，然后修复问题",
+  "prompt": "继续review整个游戏，然后修复问题",
   "conversationKeyword": "",
   "pollIntervalSec": 2.0,
   "idleStableSec": 8.0,

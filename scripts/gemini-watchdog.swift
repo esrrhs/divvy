@@ -22,7 +22,7 @@ let kInputDesc = "接下来做什么？"
 let kStopDesc = "停止回答"
 
 struct Config: Codable {
-    var prompt: String = "继续review系统玩法设计，然后修复问题"
+    var prompt: String = "继续review整个游戏，然后修复问题"
     var conversationKeyword: String = ""
     var pollIntervalSec: Double = 2.0
     var idleStableSec: Double = 8.0          // 空闲持续多久才判定"做完了"
@@ -387,7 +387,7 @@ func isNewConvInput(_ n: AXNode) -> Bool {
 /// 新开一个 Gemini 会话并在里发送 prompt：
 ///   1) 点「发起新对话」
 ///   2) 若输入框不是「分配任务」则点「任务」切到任务模式
-///   3) 若文件夹未选 1627_ming_dynasty，点「文件夹」→ 选菜单最上面的 1627
+///   3) 若文件夹未选（界面仍有「文件夹」占位按钮），点「文件夹」→ 选菜单最上面（y 最小）的一项
 ///   4) 点击输入框 → ⌘A/Delete 清空 → 真实键盘输入 prompt → Return 发送
 /// 注意：必须用真实键盘输入 + Return；AXSetValue + 按钮 press 在“新对话”页会被并回旧会话。
 func newSessionAndSend(_ cfg: Config, prompt: String) -> Bool {
@@ -425,41 +425,54 @@ func newSessionAndSend(_ cfg: Config, prompt: String) -> Bool {
         }
     }
 
-    // 4) 文件夹：已选中 1627 则跳过；否则点「文件夹」→ 点菜单最上面的 1627_ming_dynasty
-    var selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "1627_ming_dynasty" }) } != nil
+    // 4) 文件夹：未选中时界面显示「文件夹」占位按钮，已选中任意文件夹则占位按钮消失；
+    //    未选则点「文件夹」→ 选菜单最上面（y 最小）的一项
+    var selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "文件夹" }) } == nil
     if !selected {
         for attempt in 1...3 {
             app.activate(options: [])
             usleep(250_000)
             guard let r = geminiRoot(),
-                  let chip = findNode(r, { $0.role == "AXButton" && ($0.desc == "文件夹" || $0.desc == "1627_ming_dynasty") }),
+                  let chip = findNode(r, { $0.role == "AXButton" && $0.desc == "文件夹" }),
                   let cp = centerOf(chip) else {
+                // 占位按钮可能刚消失（已选中），复核一次
+                selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "文件夹" }) } == nil
+                if selected { break }
                 log("⚠️ 新开会话：找不到「文件夹」按钮（第 \(attempt) 次）")
                 continue
             }
             click(cp)
-            // 菜单是异步弹出的，轮询等 AXMenuItem 出现（最长 2.5s）
+            // 菜单是异步弹出的，轮询等 AXMenuItem 出现（最长 2.5s），按 y 取最上面一项
             var itemPoint: CGPoint? = nil
+            var itemName = ""
             _ = waitUntil(2.5, interval: 0.15) {
-                guard let r2 = geminiRoot(),
-                      let item = findNode(r2, { $0.role == "AXMenuItem" && ($0.title == "1627_ming_dynasty" || $0.desc == "1627_ming_dynasty") }),
-                      let ip = centerOf(item) else { return false }
-                itemPoint = ip
+                guard let r2 = geminiRoot() else { return false }
+                var items: [(AXNode, CGPoint)] = []
+                fullWalk(r2, maxNodes: 5000) { node, _ in
+                    guard node.role == "AXMenuItem", !(node.title.isEmpty && node.desc.isEmpty),
+                          let p = centerOf(node) else { return }
+                    items.append((node, p))
+                }
+                guard let top = items.min(by: { $0.1.y < $1.1.y }) else { return false }
+                itemPoint = top.1
+                itemName = top.0.title.isEmpty ? top.0.desc : top.0.title
                 return true
             }
             if let ip = itemPoint {
                 click(ip)
                 usleep(600_000)
             }
-            selected = geminiRoot().flatMap { findNode($0, { $0.role == "AXButton" && $0.desc == "1627_ming_dynasty" }) } != nil
+            selected = geminiRoot().flatMap { r3 in
+                findNode(r3, { $0.role == "AXButton" && ($0.desc == itemName || $0.title == itemName) })
+            } != nil
             if selected { break }
-            log("⚠️ 新开会话：文件夹菜单里找不到 1627_ming_dynasty（第 \(attempt) 次）")
+            log("⚠️ 新开会话：文件夹菜单里找不到可选项（第 \(attempt) 次）")
             // 若菜单仍开着，先按 Esc 关掉，下一轮重点
             postKey(CGEventSource(stateID: .hidSystemState), 0x35)
             usleep(300_000)
         }
         if !selected {
-            log("⚠️ 新开会话失败：3 次都没能选中 1627_ming_dynasty 文件夹，放弃本轮（不发送）")
+            log("⚠️ 新开会话失败：3 次都没能选中文件夹，放弃本轮（不发送）")
             return false
         }
     }
@@ -598,7 +611,16 @@ let (cfg, baseDir, wantStatus, controlOverride) = loadConfig(CommandLine.argumen
 let controlDir = controlOverride ?? baseDir
 
 if !AXIsProcessTrusted() {
-    print("❌ 缺少「辅助功能」权限。请到 系统设置 → 隐私与安全性 → 辅助功能 勾选本程序后重试。")
+    // 缺权限时弹系统授权提示，让系统把需要授权的程序直接列进
+    // 「系统设置 → 隐私与安全性 → 辅助功能」，避免手动添加时加错对象。
+    let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    let trustedAfterPrompt = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
+    let exe = Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
+    print("❌ 缺少「辅助功能」权限（本进程：\(exe)；prompt 后 trusted=\(trustedAfterPrompt)）。")
+    print("   已在系统设置弹出授权提示：点「打开系统设置」打开对应开关后重试。")
+    print("   若没看到弹窗，请到 系统设置 → 隐私与安全性 → 辅助功能 手动添加并勾选：")
+    print("     /Users/mingming/Library/Application Support/divvy/bin/divvy")
+    print("     /Users/mingming/Library/Application Support/divvy/bin/gemini-watchdog")
     exit(2)
 }
 
