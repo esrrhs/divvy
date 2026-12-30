@@ -20,9 +20,11 @@ help: ## Show available targets
 
 build: ## Build the single executable into bin/divvy (native window; no console)
 	go build -trimpath -ldflags "$(HOST_LD)" -o bin/divvy$(EXE) ./cmd/divvy
+	@./scripts/sign-macos.sh bin/divvy$(EXE) com.esrrhs.divvy
 
 build-debug: ## Build a console-visible executable for troubleshooting
 	go build -trimpath -ldflags "$(LDVARS)" -o bin/divvy-debug$(EXE) ./cmd/divvy
+	@./scripts/sign-macos.sh bin/divvy-debug$(EXE) com.esrrhs.divvy.debug
 
 build-windows: ## Cross-build the single exe into bin/divvy.exe (amd64, no console)
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDVARS_WINDOWS)" -o bin/divvy.exe ./cmd/divvy
