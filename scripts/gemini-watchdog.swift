@@ -136,19 +136,19 @@ func buildCache() -> Bool {
     var foundInput = false
     fullWalk(root) { node, _ in
         if node.role == "AXWindow" && c.windowEl == nil { c.windowEl = node.el }
-        if node.role == "AXTextArea" && node.desc == kInputDesc {
+        if node.role == "AXTextArea" && isInputDesc(node.desc) {
             c.inputEl = node.el; foundInput = true
         }
         if node.ident.hasPrefix("sidebar.conversation.") && node.desc.contains("游戏玩法设计评审") {
             c.conversationButton = node.el
         }
-        // 输入区容器：直接子节点里同时有输入框和底部按钮
-        if node.kids.count >= 4, node.role == "AXGroup" {
+        // 输入区容器：直接子节点里同时有输入框和按钮（按钮位置因窗口大小而异，不做绝对坐标假设）
+        if node.kids.count >= 3, node.role == "AXGroup" {
             var hasInput = false, hasBottomBtn = false
             for k in node.kids {
                 let n = readNode(k)
-                if n.role == "AXScrollArea" && (n.desc == kInputDesc || n.value == kInputDesc) { hasInput = true }
-                if n.role == "AXButton", let p = n.pos, p.y > 1000 && p.x > 1300 { hasBottomBtn = true }
+                if n.role == "AXScrollArea" && (isInputDesc(n.desc) || isInputDesc(n.value)) { hasInput = true }
+                if n.role == "AXButton" { hasBottomBtn = true }
             }
             if hasInput && hasBottomBtn { c.container = node.el }
         }
@@ -191,6 +191,7 @@ func takeSnapshot() -> Snapshot {
             s.inputEl = n.el
             s.inputValue = n.value
             s.cacheOK = true
+            s.sendButton = findSendButton()?.el
         }
         return s
     }
@@ -204,10 +205,8 @@ func takeSnapshot() -> Snapshot {
     for k in node.kids {
         let n = readNode(k)
         if n.ident == "stop_button" || n.desc == kStopDesc { s.generating = true }
-        if n.role == "AXButton" && (n.ident.lowercased().contains("send") || n.desc.contains("发送") || n.desc.contains("提交")) {
-            if let p = n.pos, p.y > 900 { s.sendButton = k }
-        }
-        if n.role == "AXTextArea" && n.desc == kInputDesc { s.inputEl = k; s.inputValue = n.value }
+        if n.role == "AXButton" && isSendRole(n) { s.sendButton = k }
+        if n.role == "AXTextArea" && isInputDesc(n.desc) { s.inputEl = k; s.inputValue = n.value }
         if n.role == "AXButton", let p = n.pos, p.y > 1000 && p.x > 600 {
             s.inputAreaButtons.append((n.ident, n.desc))
         }
@@ -266,39 +265,57 @@ func sendPrompt(_ cfg: Config) -> (Bool, String, String) {
     }
     let src = CGEventSource(stateID: .hidSystemState)
 
+    // 0) 先把焦点点进输入框。
+    //    AXSetValue 只写 AX 值、不产生输入事件，若不聚焦，后面按回车会落到别的控件上，
+    //    表现就是"文字进去了但没发出去"。
+    let n = readNode(input)
+    if let p = n.pos, let z = n.size {
+        click(CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2))
+        usleep(250_000)
+    }
+
     // 1) 优先 AX 直接赋值
     var fillMethod = ""
     if AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, cfg.prompt as CFTypeRef) == .success,
        value(input) == cfg.prompt {
         fillMethod = "AXSetValue"
     }
-    // 2) 降级：点击输入框 + ⌘A + Unicode 注入（中文安全）
+    // 2) 降级：⌘A + Unicode 注入（中文安全）
     if fillMethod.isEmpty {
-        let n = readNode(input)
-        if let p = n.pos, let z = n.size {
-            click(CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2))
-            usleep(200_000)
-            postKey(src, 0x00, [.maskCommand])
-            usleep(100_000)
-            typeUnicode(src, cfg.prompt)
-            usleep(300_000)
-            if value(input).contains("继续review") { fillMethod = "CGEvent-Unicode" }
-        }
+        postKey(src, 0x00, [.maskCommand])
+        usleep(100_000)
+        typeUnicode(src, cfg.prompt)
+        usleep(300_000)
+        if currentInputValue().contains(String(cfg.prompt.prefix(12))) { fillMethod = "CGEvent-Unicode" }
     }
     guard !fillMethod.isEmpty else { return (false, "填入失败", "-") }
     usleep(300_000)
 
     // 3) 触发发送：填入后 mic_button 会变成 send_button
-    var sendMethod = ""
-    let after = takeSnapshot()
-    if let btn = after.sendButton,
-       AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success {
-        sendMethod = "AXPress(send_button)"
-    } else {
-        postKey(src, 0x24)  // Return
-        sendMethod = "Return"
+    var sendMethod = pressSend(src)
+    // 4) 校验：输入框清空 = 已发出；没清空就换另一种方式再试一次
+    usleep(600_000)
+    if !currentInputValue().isEmpty {
+        log("   ⚠️ \(sendMethod) 后输入框仍有内容，换另一种方式重发")
+        sendMethod += "→重试:" + pressSend(src)
+        usleep(600_000)
+    }
+    if !currentInputValue().isEmpty {
+        return (false, fillMethod, sendMethod + "（未清空输入框）")
     }
     return (true, fillMethod, sendMethod)
+}
+
+/// 点发送按钮；按钮不可用时退回回车。返回使用的方式。
+func pressSend(_ src: CGEventSource?) -> String {
+    if let btn = findSendButton() {
+        let enabled = attr(btn.el, kAXEnabledAttribute) as? Bool ?? true
+        if enabled, AXUIElementPerformAction(btn.el, kAXPressAction as CFString) == .success {
+            return "AXPress(send_button)"
+        }
+    }
+    postKey(src, 0x24)  // Return
+    return "Return"
 }
 
 // ---------------------------------------------------------------------------
@@ -380,8 +397,32 @@ func waitUntil(_ seconds: Double, interval: Double = 0.25, _ cond: () -> Bool) -
     }
     return cond()
 }
+func isInputDesc(_ desc: String) -> Bool {
+    return desc == kInputDesc || desc == "分配任务"
+}
+func isSendRole(_ n: AXNode) -> Bool {
+    return n.role == "AXButton" && (n.ident.lowercased().contains("send") || n.desc.contains("发送") || n.desc.contains("提交"))
+}
 func isNewConvInput(_ n: AXNode) -> Bool {
     return n.role == "AXTextArea" && (n.desc == "分配任务" || n.desc == "接下来做什么？")
+}
+/// 发送按钮的位置随窗口大小变化（全屏时 y>900，小窗时可能只有 500 多），
+/// 所以先看输入区容器的直接子节点，找不到再全树兜底搜 id=send_button。
+func findSendButton() -> AXNode? {
+    if let cont = cache.container {
+        for k in readNode(cont).kids {
+            let n = readNode(k)
+            if isSendRole(n) { return n }
+        }
+    }
+    guard let r = geminiRoot() else { return nil }
+    return findNode(r, maxNodes: 5000, isSendRole)
+}
+/// 从全树重新读输入框当前内容（持有的元素引用可能已失效）
+func currentInputValue() -> String {
+    guard let r = geminiRoot(),
+          let n = findNode(r, maxNodes: 4000, { $0.role == "AXTextArea" && isInputDesc($0.desc) }) else { return "" }
+    return n.value
 }
 
 /// 新开一个 Gemini 会话并在里发送 prompt：
@@ -539,6 +580,32 @@ func printStatus(_ s: Snapshot, _ cfg: Config) {
     """)
 }
 
+// 诊断：打印 AX 树里的关键节点（排查"填了字却没发出去"用）
+func dumpTree() {
+    _ = buildCache()
+    print("\n── 输入区容器直接子节点 ──")
+    if let cont = cache.container {
+        let node = readNode(cont)
+        print("容器 role=\(node.role) pos=\(String(describing: node.pos)) size=\(String(describing: node.size))")
+        for k in node.kids {
+            let n = readNode(k)
+            print("  role=\(n.role) ident=\(n.ident) desc=\(n.desc) value=\(n.value.prefix(30)) pos=\(String(describing: n.pos)) size=\(String(describing: n.size))")
+        }
+    } else { print("(未建立容器缓存)") }
+    guard let root = geminiRoot() else { print("(Gemini 未运行)"); return }
+    if let sb = findNode(root, { $0.ident == "send_button" || $0.desc == "发送" || $0.desc == "提交" }) {
+        print("\n发送按钮: role=\(sb.role) ident=\(sb.ident) desc=\(sb.desc) pos=\(String(describing: sb.pos)) size=\(String(describing: sb.size)) enabled=\(attr(sb.el, kAXEnabledAttribute).map { "\($0)" } ?? "?")")
+    } else { print("\n发送按钮: ❌ 全树找不到 send_button") }
+    print("\n── 全树节点（ident/desc 非空）──")
+    var count = 0
+    fullWalk(root, maxNodes: 5000) { n, d in
+        guard !n.ident.isEmpty || !n.desc.isEmpty else { return }
+        if count > 200 { return }
+        count += 1
+        print("\(String(repeating: " ", count: min(d, 12)))d\(d) role=\(n.role) ident=\(n.ident) desc=\(n.desc) value=\(n.value.prefix(20))")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 配置 / main
 // ---------------------------------------------------------------------------
@@ -547,7 +614,7 @@ var wantTestAg = false
 func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     let base = NSString(string: CommandLine.arguments[0]).deletingLastPathComponent
     var path = base + "/config.json"
-    var wantStatus = false, cliDry = false
+    var wantStatus = false, wantDump = false, cliDry = false
     var cliPrompt: String?, cliMaxCycles: Int?, cliLogPath: String?, cliConversation: String?, cliControlDir: String?
     var cliCommitEvery: Int?, cliCommitPrompt: String?, cliNewSessionEvery: Int?
     var i = 1
@@ -555,6 +622,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
         switch args[i] {
         case "--config": if i + 1 < args.count { path = args[i + 1]; i += 1 }
         case "--status": wantStatus = true
+        case "--dump": wantDump = true
         case "--dry-run": cliDry = true
         case "--prompt": if i + 1 < args.count { cliPrompt = args[i + 1]; i += 1 }
         case "--max-cycles": if i + 1 < args.count { cliMaxCycles = Int(args[i + 1]); i += 1 }
@@ -571,6 +639,7 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
                                  [--prompt <text>] [--max-cycles <n>] [--log-path <path>]
 
               --status      打印一次 AX 状态诊断后退出（不发任何东西）
+              --dump        打印输入区/发送按钮的 AX 树细节后退出（排查发不出去）
               --dry-run     完整运行状态机，但只记录不实际发送
               --prompt      覆盖 config.json 里的 prompt
               --max-cycles  覆盖最多循环轮数（0 = 不限）
@@ -604,9 +673,11 @@ func loadConfig(_ args: [String]) -> (Config, String, Bool, String?) {
     if let p = cliCommitPrompt { cfg.commitPrompt = p }
     if let ns = cliNewSessionEvery { cfg.newSessionEvery = ns }
     if !cfg.logPath.hasPrefix("/") { cfg.logPath = base + "/" + cfg.logPath }
+    if wantDump { wantStatus = false; dumpRequested = true }
     return (cfg, base, wantStatus, cliControlDir)
 }
 
+var dumpRequested = false
 let (cfg, baseDir, wantStatus, controlOverride) = loadConfig(CommandLine.arguments)
 let controlDir = controlOverride ?? baseDir
 
@@ -630,6 +701,11 @@ else { fm.createFile(atPath: cfg.logPath, contents: nil); logHandle = FileHandle
 
 if wantStatus {
     printStatus(takeSnapshot(), cfg)
+    exit(0)
+}
+
+if dumpRequested {
+    dumpTree()
     exit(0)
 }
 
@@ -657,6 +733,7 @@ log("🚀 启动 | prompt=\(cfg.prompt) | 轮询=\(cfg.pollIntervalSec)s 空闲�
 
 var idleSince: Date? = nil
 var cycles = 0
+var pendingRetryValue: String? = nil
 var lastSentAt: Date? = nil
 var awaitingStart = false
 var awaitSince: Date? = nil
@@ -746,7 +823,24 @@ while true {
                     usleep(UInt32(cfg.pollIntervalSec * 1_000_000)); return
                 }
                 if !s.inputValue.isEmpty {
-                    log("⚠️ 输入框有未发送内容「\(s.inputValue.prefix(40))」，跳过以免覆盖")
+                    // 上一轮可能「只填未发」（AXSetValue 成功但没聚焦/没点到发送）。
+                    // 同一段残留内容只补发一次，避免反复点击打断手动操作。
+                    if pendingRetryValue != s.inputValue {
+                        pendingRetryValue = s.inputValue
+                        log("⚠️ 输入框有未发送内容「\(s.inputValue.prefix(40))」，尝试补发")
+                        let how = pressSend(CGEventSource(stateID: .hidSystemState))
+                        usleep(600_000)
+                        if currentInputValue().isEmpty {
+                            log("   ✅ 补发成功（\(how)）")
+                            cycles += 1; lastSentAt = Date()
+                            awaitingStart = true; awaitSince = Date()
+                            pendingRetryValue = nil
+                        } else {
+                            log("   ❌ 补发失败（\(how)），跳过以免覆盖输入框内容")
+                        }
+                    } else {
+                        log("⚠️ 输入框有未发送内容「\(s.inputValue.prefix(40))」，跳过以免覆盖")
+                    }
                     idleSince = nil; usleep(UInt32(cfg.pollIntervalSec * 1_000_000)); return
                 }
                 let round = cycles + 1
