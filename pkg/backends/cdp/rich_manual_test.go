@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func TestManualRichReplyWorkBuddy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("rich HTML bytes=%d img=%v table=%v", len(html), strings.Contains(html, "data:image/png;base64,"), strings.Contains(html, "项目概况"))
-	_ = os.WriteFile("C:/Users/zx/AppData/Local/Temp/wb_rich.html", []byte(html), 0o644)
+	_ = os.WriteFile(filepath.Join(os.TempDir(), "divvy_rich.html"), []byte(html), 0o644)
 	if !strings.Contains(html, "Roblox 上") {
 		t.Fatalf("rich HTML missing the actual answer: %.500s", html)
 	}
