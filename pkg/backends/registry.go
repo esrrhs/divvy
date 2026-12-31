@@ -467,7 +467,7 @@ func DefaultProfiles() []Profile {
 			// 按钮的出现/消失确认。
 			Checkin: CheckinProfile{
 				Enabled:     true,
-				Steps:       []string{"xy=238,110"},
+				Steps:       []string{"xy=226,102"},
 				WaitSeconds: 60,
 				HoldSeconds: 6,
 			},
