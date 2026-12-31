@@ -1,7 +1,7 @@
 #!/bin/bash
 # 每天凌晨由 launchd 触发：启动 divvy 本地服务 → 一键签到 → 等全部结束 → 关服务退出。
 set -u
-ROOT=/Users/mingming/project/divvy
+ROOT=${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 PORT=17645
 BASE="http://127.0.0.1:$PORT"
 LOG="$HOME/Library/Logs/divvy-checkin.log"

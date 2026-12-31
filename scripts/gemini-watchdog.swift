@@ -690,8 +690,8 @@ if !AXIsProcessTrusted() {
     print("❌ 缺少「辅助功能」权限（本进程：\(exe)；prompt 后 trusted=\(trustedAfterPrompt)）。")
     print("   已在系统设置弹出授权提示：点「打开系统设置」打开对应开关后重试。")
     print("   若没看到弹窗，请到 系统设置 → 隐私与安全性 → 辅助功能 手动添加并勾选：")
-    print("     /Users/mingming/Library/Application Support/divvy/bin/divvy")
-    print("     /Users/mingming/Library/Application Support/divvy/bin/gemini-watchdog")
+    print("     ~/Library/Application Support/divvy/bin/divvy")
+    print("     ~/Library/Application Support/divvy/bin/gemini-watchdog")
     exit(2)
 }
 
