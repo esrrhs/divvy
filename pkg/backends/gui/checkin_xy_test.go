@@ -52,6 +52,32 @@ func TestButtonPresentDetectsBlueButton(t *testing.T) {
 	}
 }
 
+func TestButtonPresentDetectsWhiteButton(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 200, 200))
+	dark := color.RGBA{20, 20, 20, 255}
+	white := color.RGBA{245, 245, 245, 255}
+	text := color.RGBA{30, 30, 30, 255}
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 200; x++ {
+			img.Set(x, y, dark)
+		}
+	}
+	for y := 80; y < 120; y++ {
+		for x := 40; x < 160; x++ {
+			img.Set(x, y, white)
+		}
+	}
+	// A few dark glyph pixels inside the button must not hide it.
+	for y := 96; y < 104; y++ {
+		for x := 70; x < 130; x++ {
+			img.Set(x, y, text)
+		}
+	}
+	if !buttonPresent(img, 100, 100) {
+		t.Fatal("buttonPresent missed the white button")
+	}
+}
+
 func TestButtonCenterPxMapsWindowPoint(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 2560, 1378)) // 2x of a 1280x689 window
 	x, y, ok := buttonCenterPx(img, 1280, 689, 140, 98)

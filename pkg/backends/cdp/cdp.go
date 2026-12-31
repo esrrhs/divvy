@@ -51,6 +51,9 @@ type clickHit struct {
 	Label string  `json:"label"`
 	X     float64 `json:"x"`
 	Y     float64 `json:"y"`
+	// Real marks controls that ignore a synthetic DOM click and need a real
+	// mouse press/release at their center (antd dropdown menu items).
+	Real bool `json:"real,omitempty"`
 }
 
 // carouselDot is one indicator of a floating card carousel, in viewport
@@ -659,9 +662,10 @@ func (p *wsPage) ClickTextHit(ctx context.Context, pattern string) (clickHit, er
   if (!target) return null;
   const label = __label(target);
   try { target.scrollIntoView({ block: 'center' }); } catch (e) {}
-  target.click();
+  const real = !!target.closest('li.ant-dropdown-menu-item,[role="menuitem"]');
+  if (!real) target.click();
   const r = target.getBoundingClientRect();
-  return { label: label, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return { label: label, x: r.left + r.width / 2, y: r.top + r.height / 2, real: real };
 } catch (err) { return null; } })()`, visibleJS, rootsJS, labelJS, q(pattern), clickableSel)
 	raw, err := p.eval(ctx, expr)
 	if err != nil {
@@ -675,6 +679,11 @@ func (p *wsPage) ClickTextHit(ctx context.Context, pattern string) (clickHit, er
 		return clickHit{}, nil
 	}
 	hit.Label = strings.TrimSpace(hit.Label)
+	if hit.Real {
+		if err := p.ClickAt(ctx, hit.X, hit.Y); err != nil {
+			return clickHit{}, err
+		}
+	}
 	return *hit, nil
 }
 

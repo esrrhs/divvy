@@ -432,14 +432,15 @@ func DefaultProfiles() []Profile {
 				},
 			},
 			Input: InputProfile{Strategy: "auto", ClickX: 0.5, ClickY: 0.88},
-			// MiniMax usually opens its 每日签到 popover by itself right after
-			// launch, and its claim button reads 签到得 400. When it does not,
-			// the usage ring opens the popover that holds the same section —
-			// that step only runs while no entry is visible, so an open
-			// popover is never toggled shut.
+			// MiniMax hides the daily reward behind the bottom-left avatar
+			// menu: avatar (sidebar-user-menu-trigger) → 每日签到 → a popover
+			// whose claim button reads 签到得 400. The usage ring opens the
+			// plan/credits panel instead, which has no check-in entry. Steps
+			// only run while no entry is visible, so an already open popover
+			// is never toggled shut.
 			Checkin: CheckinProfile{
 				Enabled:     true,
-				Steps:       []string{`css=button[data-testid="sidebar-usage-ring"]`},
+				Steps:       []string{`css=[data-testid="sidebar-user-menu-trigger"]`, `^每日签到$`},
 				Pattern:     `^(签到得\s*\d[\d,，]*|立即签到|签到|领取|立即领取|打卡)$`,
 				Done:        `(今日已签到|已签到|明天再来)`,
 				WaitSeconds: 30,
@@ -461,11 +462,12 @@ func DefaultProfiles() []Profile {
 			},
 			// 豆包工作的输入区是自绘的，UIA 里没有 Edit 控件，只能按坐标点击后粘贴。
 			Input: InputProfile{Strategy: "auto", ClickX: 0.62, ClickY: 0.88},
-			// 签到卡片固定在窗口左下角（「今日签到领 N 额度」+「立即签到」），
-			// 自绘界面不暴露辅助功能控件，按距左/距底偏移点击，靠前后截图差异确认。
+			// 签到卡片固定在窗口左下角（「签到领 N 额度」+ 白底「立即签到」按钮），
+			// 自绘界面不暴露辅助功能控件，按距左/距底偏移点击，靠点击前后截图里
+			// 按钮的出现/消失确认。
 			Checkin: CheckinProfile{
 				Enabled:     true,
-				Steps:       []string{"xy=140,98"},
+				Steps:       []string{"xy=238,110"},
 				WaitSeconds: 60,
 				HoldSeconds: 6,
 			},

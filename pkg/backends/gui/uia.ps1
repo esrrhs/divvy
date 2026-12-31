@@ -800,8 +800,10 @@ function Invoke-Screenshot {
     Write-Result ([pscustomobject]@{ ok = $false; reason = 'OutFile is required' })
     return
   }
-  $root = Get-Root
-  $target = [IntPtr]$root.Current.NativeWindowHandle
+  # Capture the top-level window, not the Chromium render child: the saved PNG
+  # then has the same origin and size as ListWindows/ClickXY, so a configured
+  # xy offset maps 1:1 into the screenshot.
+  $target = [IntPtr]$Hwnd
   if ($target -eq [IntPtr]::Zero) {
     Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no native handle' })
     return

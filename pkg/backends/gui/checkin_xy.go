@@ -140,20 +140,23 @@ func buttonCenterPx(img image.Image, winW, winH int, fromLeft, fromBottom float6
 	return x, y, true
 }
 
-// buttonPresent reports whether the blue daily check-in button covers the point
-// (the 豆包工作 "立即签到" button is RGB≈(61,144,252)). A box around the center
-// must be mostly that blue, so a stray blue pixel elsewhere does not count.
+// buttonPresent reports whether the daily check-in button covers the point.
+// The 豆包工作 "立即签到" button has been both a blue button (RGB≈(61,144,252))
+// and a white one, so a box around the center must be mostly blue or mostly
+// white; a stray bright pixel elsewhere does not count.
 func buttonPresent(img image.Image, cx, cy int) bool {
-	blue, total := 0, 0
+	hit, total := 0, 0
 	for y := cy - 12; y <= cy+12; y += 4 {
 		for x := cx - 30; x <= cx+30; x += 6 {
 			r, g, b, _ := img.At(x, y).RGBA()
 			r8, g8, b8 := r>>8, g>>8, b>>8
 			total++
-			if b8 > 200 && r8 < 120 && g8 > 100 && g8 < 200 && b8-r8 > 100 {
-				blue++
+			blue := b8 > 200 && r8 < 120 && g8 > 100 && g8 < 200 && b8-r8 > 100
+			white := r8 > 200 && g8 > 200 && b8 > 200
+			if blue || white {
+				hit++
 			}
 		}
 	}
-	return total > 0 && blue*2 > total
+	return total > 0 && hit*2 > total
 }
