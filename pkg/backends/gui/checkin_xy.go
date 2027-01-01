@@ -18,23 +18,28 @@ import (
 // daily button can only be reached by its fixed position.
 func (d *Driver) coordinateStep() (fromLeft, fromBottom float64, ok bool) {
 	for _, raw := range d.profile.Checkin.Steps {
-		step := strings.TrimSpace(raw)
-		body, isXY := strings.CutPrefix(step, "xy=")
-		if !isXY {
-			continue
+		if left, bottom, found := parseCoordinateStep(raw); found {
+			return left, bottom, true
 		}
-		left, bottom, found := strings.Cut(body, ",")
-		if !found {
-			continue
-		}
-		l, lerr := strconv.ParseFloat(strings.TrimSpace(left), 64)
-		b, berr := strconv.ParseFloat(strings.TrimSpace(bottom), 64)
-		if lerr != nil || berr != nil {
-			continue
-		}
-		return l, b, true
 	}
 	return 0, 0, false
+}
+
+func parseCoordinateStep(raw string) (fromLeft, fromBottom float64, ok bool) {
+	body, isXY := strings.CutPrefix(strings.TrimSpace(raw), "xy=")
+	if !isXY {
+		return 0, 0, false
+	}
+	left, bottom, found := strings.Cut(body, ",")
+	if !found {
+		return 0, 0, false
+	}
+	l, lerr := strconv.ParseFloat(strings.TrimSpace(left), 64)
+	b, berr := strconv.ParseFloat(strings.TrimSpace(bottom), 64)
+	if lerr != nil || berr != nil {
+		return 0, 0, false
+	}
+	return l, b, true
 }
 
 // applyXYCheckin clicks the fixed check-in point and proves the claim by the

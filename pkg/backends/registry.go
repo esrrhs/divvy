@@ -287,13 +287,18 @@ func DefaultProfiles() []Profile {
 			// instead.
 			Checkin: CheckinProfile{
 				Enabled: true,
-				Pattern: `^(立即领取|领取奖励|领取今日|每日领取|签到|打卡)$`,
+				// 5.14.2 may expose an empty accessibility tree during cold
+				// launch. The Buddy 加油站 carousel dot is fixed at 29 points
+				// from the left and 73 from the bottom; selecting it before the
+				// OCR pass avoids waiting for an AX control that never mounts.
+				Steps:   []string{"xy=29,73"},
+				Pattern: `^(立即(领取|領取)|领取奖励|領取獎勵|领取今日|每日领取|签到|打卡)$`,
 				// 待领取 is deliberately not "done": it reads as "awaiting a
 				// claim", and skipping a real reward is worse than reporting
 				// an unconfirmed click with a screenshot.
 				// The bubble pops up tens of seconds after launch and
 				// auto-hides again, so the poll has to outlast that delay.
-				Done:        `(今日已领取|已领取|今日已签到|签到成功|领取成功)`,
+				Done:        `(今日已领取|今日已領取|已领取|已領取|今日已签到|签到成功|领取成功|領取成功)`,
 				WaitSeconds: 150,
 				HoldSeconds: 8,
 				// The bubble is a card carousel: the daily reward shares it

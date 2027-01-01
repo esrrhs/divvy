@@ -150,6 +150,37 @@ func TestVisualCheckinWaitsForHiddenEntry(t *testing.T) {
 	}
 }
 
+// WorkBuddy's reward is one slide in a carousel. The macOS accessibility tree
+// exposes the tiny Buddy加油站 selector, while the claim button on the card is
+// only visible to OCR; the visual flow must press the selector first.
+func TestVisualCheckinOpensCoordinateCarouselStep(t *testing.T) {
+	auto := &fakeVisualAuto{fakeAuto: &fakeAuto{
+		wins: []Window{{Hwnd: 7, Title: "WorkBuddy", Process: "WorkBuddy-app", Width: 1200, Height: 800, Visible: true}},
+	}, frames: []ocrResult{
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "成长计划做任务赢好礼"}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "立 即 领 取", X: 200, Y: 713, W: 30, H: 12}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "领 取 成 功"}}},
+	}}
+	p := visualProfile()
+	p.Checkin.Steps = []string{"xy=29,73"}
+	d, err := newDriver(p, auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res backends.CheckinResult
+	d.applyVisualCheckin(context.Background(), 7, &res)
+
+	if !res.Verified || !res.Clicked || len(auto.xy) != 2 {
+		t.Fatalf("result = clicked=%v verified=%v clicks=%v detail=%q", res.Clicked, res.Verified, auto.xy, res.Detail)
+	}
+	if auto.xy[0] != [2]float64{29, 73} {
+		t.Fatalf("carousel step click = %v", auto.xy[0])
+	}
+	if !strings.Contains(res.Detail, "签到轮播卡") || !strings.Contains(res.Detail, "领取成功") {
+		t.Fatalf("detail = %q", res.Detail)
+	}
+}
+
 // A page that already shows the claimed state is left alone: pressing the
 // label again would only reopen the reward card.
 func TestVisualCheckinAlreadyDone(t *testing.T) {
@@ -213,6 +244,30 @@ func TestVisualCheckinUnverifiedWhenEntryStays(t *testing.T) {
 	}
 	if len(auto.xy) != visualMaxClicks {
 		t.Fatalf("clicks = %d, want the bounded %d", len(auto.xy), visualMaxClicks)
+	}
+}
+
+func TestVisualCheckinDoesNotRepeatPendingClaim(t *testing.T) {
+	auto := &fakeVisualAuto{fakeAuto: &fakeAuto{
+		wins: []Window{{Hwnd: 7, Title: "WorkBuddy", Process: "WorkBuddy-app", Width: 1200, Height: 800, Visible: true}},
+	}, frames: []ocrResult{
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "立 即 领 取", X: 200, Y: 713, W: 30, H: 12}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "领 取 中 …"}}},
+	}}
+	d, err := newDriver(visualProfile(), auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(150 * time.Millisecond); cancel() }()
+	var res backends.CheckinResult
+	d.applyVisualCheckin(ctx, 7, &res)
+
+	if res.Verified || len(auto.xy) != 1 {
+		t.Fatalf("verified=%v clicks=%v detail=%q", res.Verified, auto.xy, res.Detail)
+	}
+	if !strings.Contains(res.Detail, "领取处理中") {
+		t.Fatalf("detail = %q", res.Detail)
 	}
 }
 

@@ -21,6 +21,14 @@ const (
 	// rotate the card away between the read and the click, but a stuck label
 	// must not be pressed endlessly.
 	visualMaxClicks = 3
+	// Apple Vision reads a whole window more slowly than accessibility/UIA.
+	// Keep the app open while WorkBuddy's claim request is in flight instead
+	// of timing out after a single OCR pass and clicking it again.
+	visualVerifyWait = 45 * time.Second
+	// visualStepWait lets Electron expose its accessibility controls after the
+	// first frame. WorkBuddy can show a shell for tens of seconds while its
+	// carousel selector is still absent, so a one-shot press misses the card.
+	visualStepWait = 20 * time.Second
 )
 
 // ErrVisualUnsupported reports that the platform cannot read windows as text.
@@ -117,9 +125,10 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 	doneRe := regexp.MustCompile(compactCJK(donePattern(d.profile.Checkin.Done)))
 	successRe := regexp.MustCompile(compactCJK(backends.CheckinSuccessHint))
 	pendingRe := regexp.MustCompile(compactCJK(backends.CheckinPendingHint))
+	stepNote := d.openVisualCheckinPanel(ctx, hwnd, reader, entryRe)
 
 	deadline := time.Now().Add(guiClickWaitFor(d.profile))
-	clicks, lines := 0, 0
+	clicks, lines, pending := 0, 0, false
 	for {
 		got, rerr := reader.OCR(ctx, hwnd)
 		if rerr != nil {
@@ -137,6 +146,7 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 			res.Already = true
 			res.Verified = true
 			res.Detail = "今日已签到（窗口显示「" + backends.Summarize(compactCJK(phrase.Text), 40) + "」），无需重复"
+			res.Detail = visualStepDetail(stepNote, res.Detail)
 			d.attachEvidence(ctx, hwnd, res)
 			res.Note = res.Detail
 			return
@@ -159,35 +169,108 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 		clicks++
 		res.Clicked = true
 		res.ClickedLabel = compactCJK(hit.Text)
-		if landed := d.visualConfirmed(ctx, hwnd, reader, entryRe, successRe, pendingRe); landed != "" {
+		landed, stillPending := d.visualConfirmed(ctx, hwnd, reader, entryRe, successRe, pendingRe)
+		if landed != "" {
 			res.Verified = true
 			res.Detail = "已点击「" + res.ClickedLabel + "」" + landed
+			res.Detail = visualStepDetail(stepNote, res.Detail)
 			d.attachEvidence(ctx, hwnd, res)
 			res.Note = res.Detail
 			return
+		}
+		if stillPending {
+			pending = true
+			break
 		}
 		if clicks >= visualMaxClicks || !time.Now().Before(deadline) {
 			break
 		}
 	}
 	if res.Clicked {
-		res.Detail = "已点击「" + res.ClickedLabel + "」，但未检测到确认提示"
+		if pending {
+			res.Detail = "已点击「" + res.ClickedLabel + "」，应用仍显示领取处理中，未完成确认"
+		} else {
+			res.Detail = "已点击「" + res.ClickedLabel + "」，但未检测到确认提示"
+		}
 	} else {
 		res.Detail = "未找到签到入口"
 		if lines > 0 {
 			res.Detail += fmt.Sprintf("（已识别 %d 行文字，无一匹配 %s）", lines, pattern)
 		}
 	}
+	res.Detail = visualStepDetail(stepNote, res.Detail)
 	d.attachEvidence(ctx, hwnd, res)
 	res.Note = res.Detail
+}
+
+// openVisualCheckinPanel walks the same named steps as the accessibility
+// check-in. This is needed for carousel indicators that are exposed as tiny
+// controls while the card content itself is only pixels.
+func (d *Driver) openVisualCheckinPanel(ctx context.Context, hwnd int64, reader ocrReader,
+	entryRe *regexp.Regexp) string {
+	var notes []string
+	for _, raw := range d.profile.Checkin.Steps {
+		step := strings.TrimSpace(raw)
+		if step == "" || strings.HasPrefix(step, "css=") {
+			continue
+		}
+		if got, err := reader.OCR(ctx, hwnd); err == nil && ocrMatch(got.Lines, entryRe) != nil {
+			break
+		}
+		if fromLeft, fromBottom, isXY := parseCoordinateStep(step); isXY {
+			clicker, ok := d.auto.(xyClicker)
+			if !ok {
+				d.logInfo("checkin visual coordinate step unsupported", "profile", d.profile.Name, "step", step)
+				continue
+			}
+			pressed, err := clicker.ClickXY(ctx, hwnd, fromLeft, fromBottom)
+			if err != nil || !pressed {
+				d.logInfo("checkin visual coordinate step missed", "profile", d.profile.Name, "step", step, "error", err)
+				continue
+			}
+			notes = append(notes, "点击签到轮播卡")
+			if !sleepCtx(ctx, 800*time.Millisecond) {
+				break
+			}
+			continue
+		}
+		pressed := false
+		var lastErr error
+		deadline := time.Now().Add(visualStepWait)
+		for time.Now().Before(deadline) {
+			pressed, lastErr = d.auto.ClickName(ctx, hwnd, step)
+			if pressed && lastErr == nil {
+				break
+			}
+			if !sleepCtx(ctx, 800*time.Millisecond) {
+				return strings.Join(notes, " → ")
+			}
+		}
+		if !pressed {
+			d.logInfo("checkin visual step missed", "profile", d.profile.Name, "name", step, "error", lastErr)
+			continue
+		}
+		notes = append(notes, "点击「"+step+"」")
+		if !sleepCtx(ctx, 800*time.Millisecond) {
+			break
+		}
+	}
+	return strings.Join(notes, " → ")
+}
+
+func visualStepDetail(stepNote, detail string) string {
+	if stepNote == "" {
+		return detail
+	}
+	return stepNote + "，" + detail
 }
 
 // visualConfirmed waits for the app to confirm the click: a success toast the
 // OCR reads, or the entry gone from the window. It mirrors the CDP proof,
 // including the in-flight state that must not read as "entry gone".
 func (d *Driver) visualConfirmed(ctx context.Context, hwnd int64, reader ocrReader,
-	entryRe, successRe, pendingRe *regexp.Regexp) string {
-	deadline := time.Now().Add(guiVerifyWait)
+	entryRe, successRe, pendingRe *regexp.Regexp) (detail string, pending bool) {
+	deadline := time.Now().Add(visualVerifyWait)
 	for time.Now().Before(deadline) {
 		got, err := reader.OCR(ctx, hwnd)
 		if err != nil {
@@ -198,22 +281,23 @@ func (d *Driver) visualConfirmed(ctx context.Context, hwnd int64, reader ocrRead
 			continue
 		}
 		if msg := ocrMatch(got.Lines, successRe); msg != nil {
-			return "，出现确认：「" + backends.Summarize(compactCJK(msg.Text), 60) + "」"
+			return "，出现确认：「" + backends.Summarize(compactCJK(msg.Text), 60) + "」", false
 		}
-		if pending := ocrMatch(got.Lines, pendingRe); pending != nil {
+		if pendingLine := ocrMatch(got.Lines, pendingRe); pendingLine != nil {
+			pending = true
 			if !sleepCtx(ctx, 700*time.Millisecond) {
-				break
+				return "", true
 			}
 			continue
 		}
 		if ocrMatch(got.Lines, entryRe) == nil {
-			return "，入口已消失"
+			return "，入口已消失", false
 		}
 		if !sleepCtx(ctx, 700*time.Millisecond) {
 			break
 		}
 	}
-	return ""
+	return "", pending
 }
 
 // clickOCRLine presses the center of a recognized label. Boxes are in capture

@@ -24,6 +24,14 @@ func TestCoordinateStepParsing(t *testing.T) {
 	}
 }
 
+func TestParseCoordinateStepRejectsInvalidValues(t *testing.T) {
+	for _, step := range []string{"xy=29", "x=29,73", "xy=no,73", "xy=29,no"} {
+		if _, _, ok := parseCoordinateStep(step); ok {
+			t.Fatalf("parseCoordinateStep(%q) unexpectedly succeeded", step)
+		}
+	}
+}
+
 func encodePNG(img image.Image) []byte {
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)

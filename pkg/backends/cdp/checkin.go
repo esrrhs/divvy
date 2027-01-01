@@ -277,7 +277,7 @@ func (d *Driver) openCheckinPanel(ctx context.Context, pg page, pattern string) 
 			break
 		}
 		step := strings.TrimSpace(raw)
-		if step == "" {
+		if step == "" || strings.HasPrefix(step, "xy=") {
 			continue
 		}
 		label, ok := d.clickStep(ctx, pg, step)

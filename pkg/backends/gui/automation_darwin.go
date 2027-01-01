@@ -252,3 +252,38 @@ func (a *axAutomation) Screenshot(ctx context.Context, hwnd int64) ([]byte, erro
 	}
 	return os.ReadFile(name)
 }
+
+// OCR captures the window and asks macOS Vision to recognize its visible
+// labels. It is the macOS counterpart to Windows UI Automation OCR and lets
+// WorkBuddy's no-accessible-tree reward card use the shared visual check-in.
+func (a *axAutomation) OCR(ctx context.Context, hwnd int64) (ocrResult, error) {
+	png, err := a.Screenshot(ctx, hwnd)
+	if err != nil {
+		return ocrResult{}, err
+	}
+	f, err := os.CreateTemp("", "divvy-ocr-*.png")
+	if err != nil {
+		return ocrResult{}, err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.Write(png); err != nil {
+		_ = f.Close()
+		return ocrResult{}, err
+	}
+	if err := f.Close(); err != nil {
+		return ocrResult{}, err
+	}
+	out, err := a.run(ctx, "ocr", name)
+	if err != nil {
+		return ocrResult{}, err
+	}
+	var res ocrResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return ocrResult{}, fmt.Errorf("parse ocr result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if res.Width <= 0 || res.Height <= 0 {
+		return ocrResult{}, fmt.Errorf("ocr result has invalid image size %dx%d", res.Width, res.Height)
+	}
+	return res, nil
+}
