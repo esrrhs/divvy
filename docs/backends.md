@@ -60,7 +60,8 @@ WorkBuddy 的要求：
 - divvy 启动它时会自动带 `--remote-debugging-port=9223`；
 - 如果它已经在运行但不是 divvy 拉起的（没有调试端口），divvy 会**自动结束该进程并带调试参数重启**（内置 profile 默认 `restart_if_running: true`）。应用里未完成的任务会保留在它自己的历史里；
 - 不想让 divvy 重启正在运行的应用时，把 profile 的 `cdp.restart_if_running` 设为 `false`，此时需要自己先退出应用；
-- 调试端口只监听 `127.0.0.1`，但本机进程能连上它；这是 CDP 驱动的前提。
+- 调试端口只监听 `127.0.0.1`，但本机进程能连上它；这是 CDP 驱动的前提；
+- **WorkBuddy 5.14.2 起正式包会主动剥掉 `--remote-debugging-port`**（启动时 `stripBlockedDebugLaunchArgs` 移除 remote-debugging-* / inspect-* / debug-* 全部开关，正式包里只剩 `NODE_ENV=development` 这一个口子，而 dev 模式会切换到独立的登录存储，等于未登录）。因此对话驱动（CDP）在这些版本上不可用；**一键签到不受影响**：拿不到调试页面时 divvy 改走窗口 OCR——截图放大 3 倍后用 Windows 自带 OCR 读出 `checkin.pattern` 匹配的按钮文字，按坐标点击，再读一次确认（成功提示或入口消失）。日志里对应 `checkin port never opened` → `checkin ocr entry` → `checkin outcome mode=ocr`。
 
 ## 适配一个新平台（Surface 接口）
 
@@ -306,13 +307,14 @@ WorkBuddy 首页 composer 是 Slate；profile 开启 `editor_input`，直接调�
 | 回复把用户消息也带回来 | 默认会剥掉完全一致的回显；应用截断/改写回显时可在 issue 里给出控件树样例 |
 | 额度切换没触发 | 原生对话框现在会随主窗口一起扫描（标题/正文/按钮进入额度 chrome）。若仍漏检，把对话框标题或按钮文字加进 `quota.patterns` |
 | 每轮都被判定额度用尽 | 应用里有常驻的“升级套餐”按钮；把它从 `quota.patterns` 去掉，改成只匹配弹窗文案 |
-| WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：内置 profile 会自动重启；若关掉了 `restart_if_running`，手动退出 WorkBuddy 后再发消息 |
+| WorkBuddy 报“调试端口没有出现” | 它已在运行但没开调试端口：内置 profile 会自动重启；若关掉了 `restart_if_running`，手动退出 WorkBuddy 后再发消息。WorkBuddy ≥ 5.14.2 重启也不会有端口（正式包剥掉了调试开关），对话驱动不可用，签到走窗口 OCR |
+| 签到日志出现 `checkin ocr failed` / “no Windows OCR language is installed” | 窗口 OCR 依赖 Windows 自带的 OCR 引擎：在「设置 → 时间和语言 → 语言」里安装界面语言对应的语言包（简体中文系统已有 `zh-Hans-CN`）；没有识别语言时签到只能报“未能连接调试页面” |
 | 工作区/权限预置失败但对话继续 | 新任务或工作区切换失败只记 warning（本轮仍会带 workdir 继续）；权限预置失败仍是硬错误。日志里搜 `cdp setup` / `gui setup` 看具体哪一步 |
 | 应用启动后立刻退出，或报 `bad option: --remote-debugging-port` | 启动 divvy 的终端里带了 `ELECTRON_RUN_AS_NODE=1` / `NODE_OPTIONS`，Electron 会退化成 Node。divvy 在启动应用时会自动过滤这两个变量；若仍有问题，检查 `backends.json` 里的 `launch` 是否指到了应用自己的启动器 |
 | 签到显示“未确认 / 未找到签到入口” | 该项附有截图和「相近的控件」列表：看截图判断是页面没加载完、活动入口换了文案，还是当日已领取。入口藏在菜单里的，把路径写进 `checkin.steps`（先 `css=...` 再按钮名）；文案变了就改 `checkin.pattern`；加载慢就加大 `checkin.wait_seconds` |
 | 签到报“进程立即退出（exit status 5）” | 退出码 5＝访问被拒：应用以管理员身份运行、或被安全软件/沙箱拦截了 divvy 拉起的子进程。用普通权限退出该应用后重试，或直接在应用里手动签到一次 |
 | 签到显示“已点击…但未检测到确认提示” | 点到了但应用没回确认（有时只是没有 toast）。看截图确认按钮是否已变「已领取/待领取」；也可以把确认文案补进 `backends.CheckinSuccessHint` |
-| 签到显示“已启动（未能连接调试页面）” | 该应用的启动器拒绝调试参数；签到仍会正常打开并关闭应用，只是不点击签到按钮 |
+| 签到显示“已启动（未能连接调试页面）” | 该应用的启动器拒绝调试参数，且窗口读不出文字（没有 OCR 引擎或找不到窗口）；签到会正常打开并关闭应用，但不点击签到按钮。能读到文字时结果会写明是 OCR 点击（「已点击「立即领取」，入口已消失」）还是“未找到签到入口（已识别 N 行文字）”，后者附的截图能看出卡片是否已换走 |
 | 签到提示“无法关闭 / 仍有 N 个进程未退出” | 消息里的 PID 和原因说明卡在哪：拒绝访问通常是应用以管理员身份运行；否则多是应用自带的守护/修复进程把它又拉起来了。手动退出该应用后重试，或在签到弹窗里取消勾选它（勾选“已运行也关闭”时才会走到这一步） |
 | Qoder 报“could not bring the window to the foreground” | divvy 现在先 `ShowWindow` + `SwitchToThisWindow` 再 `SetForegroundWindow`；仍失败时先点一下 Qoder 窗口再重试 |
 | CDP 找不到发送按钮 | 应用版本改了 DOM；用开发者工具确认选择器，改 `cdp.send_button` / `cdp.assistant`，或设 `cdp.submit_key: Enter` |

@@ -12,7 +12,8 @@ param(
   [string]$SubmitKeys = '{ENTER}',
   [string]$SendButtonRegex = '(?i)^(send|submit|send message|发送|发送消息|提交|提交消息)$',
   [string]$OutFile = '',
-  [int]$MaxNodes = 6000
+  [int]$MaxNodes = 6000,
+  [int]$Scale = 3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -795,28 +796,19 @@ function Test-BitmapFlat($bmp) {
   return (($max - $min) -lt 10)
 }
 
-function Invoke-Screenshot {
-  if ([string]::IsNullOrWhiteSpace($OutFile)) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'OutFile is required' })
-    return
-  }
-  # Capture the top-level window, not the Chromium render child: the saved PNG
-  # then has the same origin and size as ListWindows/ClickXY, so a configured
-  # xy offset maps 1:1 into the screenshot.
+# Captures the top-level window into a PNG and reports @{ ok; reason; width;
+# height; source }. Not the Chromium render child: the image then has the same
+# origin and size as ListWindows/ClickXY, so a configured xy offset and an OCR
+# box both map 1:1 into it.
+function Save-WindowCapture([string]$Path) {
   $target = [IntPtr]$Hwnd
-  if ($target -eq [IntPtr]::Zero) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no native handle' })
-    return
-  }
+  if ($target -eq [IntPtr]::Zero) { return [pscustomobject]@{ ok = $false; reason = 'window has no native handle' } }
   Add-Type -AssemblyName System.Drawing
   $rect = New-Object DivvyNative+RECT
   [void][DivvyNative]::GetWindowRect($target, [ref]$rect)
   $w = $rect.Right - $rect.Left
   $h = $rect.Bottom - $rect.Top
-  if ($w -le 0 -or $h -le 0) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no size' })
-    return
-  }
+  if ($w -le 0 -or $h -le 0) { return [pscustomobject]@{ ok = $false; reason = 'window has no size' } }
   $bmp = New-Object System.Drawing.Bitmap($w, $h)
   $gfx = [System.Drawing.Graphics]::FromImage($bmp)
   $hdc = $gfx.GetHdc()
@@ -839,8 +831,7 @@ function Invoke-Screenshot {
   }
   if (-not $ok) {
     if (-not (Ensure-Foreground)) {
-      Write-Result ([pscustomobject]@{ ok = $false; reason = 'window could not be captured or brought to front' })
-      return
+      return [pscustomobject]@{ ok = $false; reason = 'window could not be captured or brought to front' }
     }
     Start-Sleep -Milliseconds 400
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
@@ -849,9 +840,105 @@ function Invoke-Screenshot {
     $gfx.Dispose()
     $source = 'screen'
   }
-  $bmp.Save($OutFile, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
-  Write-Result ([pscustomobject]@{ ok = $true; path = $OutFile; width = $w; height = $h; source = $source })
+  return [pscustomobject]@{ ok = $true; path = $Path; width = $w; height = $h; source = $source }
+}
+
+function Invoke-Screenshot {
+  if ([string]::IsNullOrWhiteSpace($OutFile)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'OutFile is required' })
+    return
+  }
+  Write-Result (Save-WindowCapture $OutFile)
+}
+
+# Await-WinRT blocks on a WinRT IAsyncOperation<T>; PowerShell 5.1 has no await.
+function Await-WinRT($operation, [Type]$resultType) {
+  $task = $script:asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($operation))
+  $task.Wait(-1) | Out-Null
+  $task.Result
+}
+
+# Read-WindowOCR runs the Windows OCR engine over a window capture and returns
+# the text lines with their boxes in capture pixels. The engine splits CJK
+# captions into one "word" per glyph, so the box is the union of the glyphs.
+function Read-WindowOCR([string]$Path, [int]$Zoom) {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $script:asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+  })[0]
+  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType=WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+  $null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+  $file = Await-WinRT ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+  $stream = Await-WinRT ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if ($null -eq $engine) {
+    # The OCR languages follow the Windows language list; fall back to whichever
+    # recognizer is installed so a Chinese UI is still read on an English system.
+    $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    if ($langs.Count -gt 0) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }
+  }
+  if ($null -eq $engine) { throw 'no Windows OCR language is installed' }
+  # Button captions are ~10px tall: noise to the engine at 1x, a clean line at
+  # 3x. The engine caps the image size, so a huge window gets less zoom.
+  $maxDim = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+  while ($Zoom -gt 1 -and ([Math]::Max($decoder.PixelWidth, $decoder.PixelHeight) * $Zoom) -gt $maxDim) { $Zoom-- }
+  $transform = New-Object Windows.Graphics.Imaging.BitmapTransform
+  $transform.ScaledWidth = [uint32]($decoder.PixelWidth * $Zoom)
+  $transform.ScaledHeight = [uint32]($decoder.PixelHeight * $Zoom)
+  $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Cubic
+  $bitmap = Await-WinRT ($decoder.GetSoftwareBitmapAsync(
+    [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+    [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied,
+    $transform,
+    [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation,
+    [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  try {
+    $result = Await-WinRT ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  } finally {
+    $bitmap.Dispose()
+  }
+  $lines = New-Object System.Collections.ArrayList
+  foreach ($line in $result.Lines) {
+    if ($line.Words.Count -eq 0) { continue }
+    $x0 = [double]::MaxValue; $y0 = [double]::MaxValue; $x1 = 0; $y1 = 0
+    foreach ($word in $line.Words) {
+      $box = $word.BoundingRect
+      if ($box.X -lt $x0) { $x0 = $box.X }
+      if ($box.Y -lt $y0) { $y0 = $box.Y }
+      if (($box.X + $box.Width) -gt $x1) { $x1 = $box.X + $box.Width }
+      if (($box.Y + $box.Height) -gt $y1) { $y1 = $box.Y + $box.Height }
+    }
+    $text = $line.Text.Trim()
+    if ($text -eq '') { continue }
+    [void]$lines.Add([pscustomobject]@{
+      text = $text
+      x = [int][Math]::Floor($x0 / $Zoom)
+      y = [int][Math]::Floor($y0 / $Zoom)
+      w = [int][Math]::Ceiling(($x1 - $x0) / $Zoom)
+      h = [int][Math]::Ceiling(($y1 - $y0) / $Zoom)
+    })
+  }
+  return $lines
+}
+
+function Invoke-OCR {
+  $tmp = [IO.Path]::Combine([IO.Path]::GetTempPath(), ("divvy-ocr-{0}.png" -f [Guid]::NewGuid().ToString('N')))
+  try {
+    $capture = Save-WindowCapture $tmp
+    if (-not $capture.ok) {
+      Write-Result ([pscustomobject]@{ ok = $false; reason = $capture.reason })
+      return
+    }
+    $lines = Read-WindowOCR $tmp $Scale
+    Write-Result ([pscustomobject]@{ ok = $true; width = $capture.width; height = $capture.height; lines = @($lines) })
+  } finally {
+    Remove-Item $tmp -ErrorAction SilentlyContinue
+  }
 }
 
 try {
@@ -867,6 +954,7 @@ try {
     'click-xy' { Invoke-ClickXY }
     'set-edit' { Invoke-SetEdit }
     'screenshot' { Invoke-Screenshot }
+    'ocr' { Invoke-OCR }
     default { throw "unknown action: $Action" }
   }
 } catch {

@@ -2,6 +2,7 @@ package cdp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/esrrhs/divvy/pkg/backends"
+	"github.com/esrrhs/divvy/pkg/backends/gui"
 )
 
 const (
@@ -38,6 +40,12 @@ const (
 	// checkinMaxClicks bounds retries: two-step entries (bubble → 立即领取)
 	// need a second press, but a stuck button must not be machine-gunned.
 	checkinMaxClicks = 3
+	// checkinPortGrace is how long a launched app may stay alive without its
+	// devtools port before the check-in stops waiting for it. An app that
+	// accepts the switch opens the port within seconds of starting, well
+	// before its window paints, so a process alive this long with no port
+	// has refused the switch; the window fallback takes over from there.
+	checkinPortGrace = 30 * time.Second
 )
 
 // Checkin opens the app, lets its daily check-in happen (clicking a visible
@@ -142,13 +150,15 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 		// The instance we just closed can still hold the app's single-instance
 		// lock for a moment: the new process then forwards its arguments to
 		// the dying instance and exits, which used to be reported as
-		// "the app rejects the debug switch".
-		if d.relaunchWhenGone(ctx) {
+		// "the app rejects the debug switch". Only a vanished process is
+		// relaunched; a live one simply refused the port (WorkBuddy 5.14.2)
+		// and waiting for it to exit only delays the window fallback.
+		if alive, _ := backends.ProcessRunning(d.profile.ProcessNames); !alive && d.relaunchWhenGone(ctx) {
 			pg = d.waitForPage(ctx, probe)
 		}
 	}
 	if pg == nil {
-		return d.checkinWithoutPage(ctx, res, restarted)
+		return d.checkinWithoutPage(ctx, req, res, restarted, probe)
 	}
 	defer func() { _ = pg.Close() }()
 
@@ -425,24 +435,38 @@ func nearControls(labels []string) []string {
 
 // waitForPage polls for a dialable devtools page. It stops early once the
 // launched process is gone: a launcher that rejected the debug switch exits
-// immediately, and there is no point waiting out the whole budget.
+// immediately, and there is no point waiting out the whole budget. It also
+// stops once the app has been up for checkinPortGrace without a port: an app
+// that accepts the switch opens it within seconds of starting, so a live
+// process with no port has refused it (WorkBuddy 5.14.2 strips the switch
+// from its production build) and the window fallback should take over.
 func (d *Driver) waitForPage(ctx context.Context, budget time.Duration) page {
 	launchedAt := time.Now()
 	deadline := launchedAt.Add(budget)
+	var aliveSince time.Time
 	for time.Now().Before(deadline) {
 		if target, ferr := d.findCheckinTarget(ctx); ferr == nil {
 			if p, _, derr := d.dial(ctx, target); derr == nil {
 				return p
 			}
 		}
-		if time.Since(launchedAt) > 6*time.Second {
-			if alive, aerr := backends.ProcessRunning(d.profile.ProcessNames); !alive {
-				if d.log != nil {
-					d.log.Warn("checkin launched process is gone", "profile", d.profile.Name,
-						"after", time.Since(launchedAt).Round(time.Second).String(), "error", aerr)
-				}
-				return nil
+		alive, aerr := backends.ProcessRunning(d.profile.ProcessNames)
+		if time.Since(launchedAt) > 6*time.Second && !alive {
+			if d.log != nil {
+				d.log.Warn("checkin launched process is gone", "profile", d.profile.Name,
+					"after", time.Since(launchedAt).Round(time.Second).String(), "error", aerr)
 			}
+			return nil
+		}
+		if alive && aliveSince.IsZero() {
+			aliveSince = time.Now()
+		}
+		if alive && time.Since(aliveSince) > checkinPortGrace {
+			if d.log != nil {
+				d.log.Info("checkin port never opened", "profile", d.profile.Name,
+					"port", d.profile.CDP.Port, "alive", time.Since(aliveSince).Round(time.Second).String())
+			}
+			return nil
 		}
 		if !sleepCtx(ctx, 1200*time.Millisecond) {
 			return nil
@@ -650,11 +674,14 @@ func (d *Driver) confirmed(ctx context.Context, pg page, pattern string, wait ti
 	return ""
 }
 
-// checkinWithoutPage handles apps the debug protocol cannot reach: it keeps
-// whatever process is running (relaunching plainly when the debug launch
-// exited), lets it stay open long enough to record the daily check-in, and
-// leaves the actual closing to the caller's deferred StopProcesses.
-func (d *Driver) checkinWithoutPage(ctx context.Context, res backends.CheckinResult, restarted bool) (backends.CheckinResult, error) {
+// checkinWithoutPage handles apps the debug protocol cannot reach. WorkBuddy
+// 5.14.2 strips every debug switch from its production build, so "no page" no
+// longer means "cannot check in": the window is there and the daily entry is
+// a label on it, read with OCR and pressed by position. Only when the window
+// cannot be read at all does the run fall back to keeping the app open long
+// enough to record the daily check-in and leaving the closing to the caller's
+// deferred StopProcesses.
+func (d *Driver) checkinWithoutPage(ctx context.Context, req backends.CheckinRequest, res backends.CheckinResult, restarted bool, windowWait time.Duration) (backends.CheckinResult, error) {
 	alive, _ := backends.ProcessRunning(d.profile.ProcessNames)
 	if !alive {
 		ok, err := d.launchWith(nil)
@@ -675,12 +702,19 @@ func (d *Driver) checkinWithoutPage(ctx context.Context, res backends.CheckinRes
 	} else {
 		res.Detail = "已启动应用，未能连接调试页面，无法确认签到"
 	}
-	res.Note = res.Detail
+	if vres, verr := gui.VisualCheckin(ctx, d.profile, req, res, windowWait); verr == nil {
+		res = vres
+	} else {
+		if !errors.Is(verr, gui.ErrVisualUnsupported) && d.log != nil {
+			d.log.Info("checkin visual fallback unavailable", "profile", d.profile.Name, "error", verr)
+		}
+		res.Note = res.Detail
+		if d.log != nil {
+			d.log.Info("checkin without debug page", "profile", d.profile.Name)
+		}
+	}
 	if restarted {
 		res.Note = "已关闭原实例，" + res.Note
-	}
-	if d.log != nil {
-		d.log.Info("checkin without debug page", "profile", d.profile.Name)
 	}
 	hold := time.Duration(d.profile.Checkin.HoldSeconds) * time.Second
 	if hold < 12*time.Second {

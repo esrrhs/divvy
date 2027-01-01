@@ -20,7 +20,7 @@
 - **上层会话是事实源**：消息、工作日志、切换记录都在 divvy；切换执行者只换“谁来干”。
 - **auto 执行者**：新建/切换时可选 `auto`，divvy 按 workbuddy → trae → dumate → minimax → qoder → doubao 挑一个可用 Agent；不可用或额度用尽自动换下一个。模型不固定，由当前 Agent 的 Auto/默认设置决定。
 - **额度迁移**：识别“额度/套餐用尽”后按备选链切换，并把本轮连同摘要重交给新 Agent。
-- **一键签到**：侧栏「一键签到」按顺序启动选中的 Agent，等它完成每日签到（发现签到按钮会点一下）后自动关闭；默认会把已经在运行的执行者也关闭后重新签到，不想关掉某个正在用的应用就在列表里取消勾选它。
+- **一键签到**：侧栏「一键签到」按顺序启动选中的 Agent，等它完成每日签到（发现签到按钮会点一下）后自动关闭；默认会把已经在运行的执行者也关闭后重新签到，不想关掉某个正在用的应用就在列表里取消勾选它。应用既不开调试端口、也不暴露 UI Automation 时（WorkBuddy ≥ 5.14.2 会剥掉 `--remote-debugging-port`），签到改走窗口 OCR：读出按钮文字再按坐标点击。
 - **长会话也能迁**：最近 6 轮完整保留，更早轮次在 32KB 预算内从近到远压缩；同时把完整对话写到工作区 `.divvy/handoffs/`，交接说明带路径，摘要不够时新 Agent 可读全文。
 - **富回复**：WorkBuddy 等 CDP 应用会抓取整条消息的 HTML，保留标题/列表/表格；消息里的架构图等 iframe 会截图内联，divvy 侧做安全清洗后渲染。
 - **/goal 自动验收**：输入 `/goal <目标>`，divvy 每轮结束后自己调用 Agent 按固定格式验收；未通过就带原因继续，通过或到设置里的最大轮数停止，不依赖任何底层应用的内置 goal 功能。
@@ -82,6 +82,8 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 细节、profile 字段、排障见 [docs/backends.md](docs/backends.md)；内部结构见 [docs/architecture.md](docs/architecture.md)。平台适配层是 `pkg/backends/surface.go`：新平台只需实现 `Surface` 的 Open / Begin / Write / Submit / Observe 等动作，交接、轮询、稳定、额度逻辑由 `RunTurn` 共享。
 
 > **WorkBuddy / Trae / DuMate / MiniMax Code 走 CDP**：它们的 Chromium 不暴露（或不可靠暴露）UI Automation 文本，divvy 用各自的 `--remote-debugging-port` 拉起，再通过 DOM 读写聊天区（仍是操作界面，不是调它们的 API）。如果应用已经在运行但不是 divvy 拉起的（调试端口没开），divvy 会自动结束它并带调试参数重启；设 `restart_if_running: false` 可关闭该行为。Qoder 走 UI Automation。
+>
+> **WorkBuddy ≥ 5.14.2 的限制**：正式包启动时会主动剥掉调试开关，对话驱动在这些版本上不可用；签到不受影响（自动改走窗口 OCR，见上）。
 
 ## 执行者配置
 

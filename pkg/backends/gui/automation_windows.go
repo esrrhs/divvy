@@ -306,6 +306,32 @@ func (a *psAutomation) Screenshot(ctx context.Context, hwnd int64) ([]byte, erro
 	return os.ReadFile(path)
 }
 
+// OCR captures the window and reads it with the Windows OCR engine. The image
+// is zoomed before recognition: a 10px button caption is dropped as noise at
+// 1x and comes back as a clean line at 3x.
+func (a *psAutomation) OCR(ctx context.Context, hwnd int64) (ocrResult, error) {
+	out, err := a.run(ctx, "ocr",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-Scale", "3")
+	if err != nil {
+		return ocrResult{}, err
+	}
+	var res struct {
+		OK     bool      `json:"ok"`
+		Reason string    `json:"reason"`
+		Width  int       `json:"width"`
+		Height int       `json:"height"`
+		Lines  []OCRLine `json:"lines"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return ocrResult{}, fmt.Errorf("parse ocr result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return ocrResult{}, fmt.Errorf("ocr: %s", res.Reason)
+	}
+	return ocrResult{Width: res.Width, Height: res.Height, Lines: res.Lines}, nil
+}
+
 func (a *psAutomation) SetEdit(ctx context.Context, hwnd int64, namePattern, value string) (bool, error) {
 	f, err := os.CreateTemp("", "divvy-edit-*.txt")
 	if err != nil {
