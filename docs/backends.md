@@ -127,6 +127,7 @@ divvy 通过 profile 描述每个桌面 Agent 应用：怎么找到/启动它、
 - macOS 上打开「一键签到」时，如果检测到缺少辅助功能权限，会自动弹出「隐私与安全性 → 辅助功能」。请授权实际运行 divvy 的程序：独立 app 即 `divvy`，从终端启动则是终端；也可以手动添加 `/usr/bin/osascript`。
 - 应用需要已登录且窗口可操作。锁屏或尚未登录时会检测并直接报错，不会尝试注入按键或绕过会话保护。
 - Loop Gemini 仅支持 macOS，需要 Gemini.app 与辅助功能权限。
+- Loop DuMate 通过 CDP 驱动 DuMate（`--remote-debugging-port=9225`），Windows / macOS / Linux 均可使用；需要 DuMate 已登录。未开启调试端口时 divvy 会自动带参数重启 DuMate。
 
 ## 排障
 

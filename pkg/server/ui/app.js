@@ -6,6 +6,7 @@
     checkinPoll: null,
     checkinResultShown: false,
     loopPoll: null,
+    dumatePoll: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -29,6 +30,14 @@
     loopLog: $("loop-log"),
     loopStart: $("btn-loop-start"),
     loopStop: $("btn-loop-stop"),
+    modalLoopDumate: $("modal-loop-dumate"),
+    dumatePrompt: $("dumate-prompt"),
+    dumateTimes: $("dumate-times"),
+    dumateSummary: $("dumate-summary"),
+    dumateError: $("dumate-error"),
+    dumateLog: $("dumate-log"),
+    dumateStart: $("btn-dumate-start"),
+    dumateStop: $("btn-dumate-stop"),
   };
 
   async function api(path, opts = {}) {
@@ -371,6 +380,117 @@
     }
   }
 
+  // ---- Loop DuMate ----
+  const DUMATE_DEFAULT_PROMPT = "继续迭代这个项目，目标是完整实现JavaScript";
+
+  function stopDumatePoll() {
+    if (state.dumatePoll) {
+      clearInterval(state.dumatePoll);
+      state.dumatePoll = null;
+    }
+  }
+
+  function renderDumateJob(job) {
+    const lines = (job && job.log) || [];
+    els.dumateLog.hidden = !lines.length;
+    els.dumateLog.textContent = lines.join("\n");
+    els.dumateLog.scrollTop = els.dumateLog.scrollHeight;
+    const running = !!(job && job.running);
+    els.dumateStart.disabled = running;
+    els.dumateStart.textContent = running ? "循环中…" : "开始循环";
+    els.dumateStop.hidden = !running;
+    els.dumatePrompt.disabled = running;
+    els.dumateTimes.disabled = running;
+    if (!job || (!job.id && !running)) {
+      els.dumateSummary.textContent = "尚未运行。";
+      return;
+    }
+    const done = job.completed || 0;
+    const total = job.loops || 0;
+    let text = running
+      ? "运行中 · 已发送 " + done + "/" + total + " 轮"
+      : "已结束 · 共发送 " + done + "/" + total + " 轮";
+    if (job.prompt) text += " · 提示词：" + job.prompt;
+    if (job.error) text += " · 错误：" + job.error;
+    els.dumateSummary.textContent = text;
+  }
+
+  function pollDumate() {
+    stopDumatePoll();
+    state.dumatePoll = setInterval(async () => {
+      try {
+        const job = await api("/api/loop-dumate");
+        renderDumateJob(job);
+        if (!job.running) stopDumatePoll();
+      } catch (err) {
+        stopDumatePoll();
+        els.dumateError.textContent = err.message;
+        els.dumateError.hidden = false;
+      }
+    }, 1200);
+  }
+
+  async function openDumateLoop() {
+    els.dumateError.hidden = true;
+    els.dumateStart.disabled = false;
+    els.dumateStart.textContent = "开始循环";
+    els.modalLoopDumate.hidden = false;
+    if (!els.dumatePrompt.value.trim()) {
+      els.dumatePrompt.value = DUMATE_DEFAULT_PROMPT;
+    }
+    if (!els.dumateTimes.value) els.dumateTimes.value = 30;
+    try {
+      const job = await api("/api/loop-dumate");
+      renderDumateJob(job);
+      if (job.running) pollDumate();
+    } catch (err) {
+      els.dumateError.textContent = err.message;
+      els.dumateError.hidden = false;
+    }
+  }
+
+  async function startDumateLoop() {
+    els.dumateError.hidden = true;
+    const prompt = els.dumatePrompt.value.trim();
+    if (!prompt) {
+      els.dumateError.textContent = "请填写提示词";
+      els.dumateError.hidden = false;
+      return;
+    }
+    const loops = Number(els.dumateTimes.value) || 30;
+    els.dumateStart.disabled = true;
+    try {
+      const job = await api("/api/loop-dumate", {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: prompt,
+          loops: loops,
+        }),
+      });
+      renderDumateJob(job);
+      pollDumate();
+    } catch (err) {
+      els.dumateError.textContent = err.message;
+      els.dumateError.hidden = false;
+      els.dumateStart.disabled = false;
+    }
+  }
+
+  async function stopDumateLoop() {
+    els.dumateError.hidden = true;
+    els.dumateStop.disabled = true;
+    try {
+      const job = await api("/api/loop-dumate", { method: "DELETE" });
+      renderDumateJob(job);
+      pollDumate();
+    } catch (err) {
+      els.dumateError.textContent = err.message;
+      els.dumateError.hidden = false;
+    } finally {
+      els.dumateStop.disabled = false;
+    }
+  }
+
   $("btn-checkin").addEventListener("click", () => {
     openCheckin().catch((err) => {
       els.checkinError.textContent = err.message;
@@ -388,8 +508,17 @@
   $("btn-loop-close").addEventListener("click", () => { els.modalLoop.hidden = true; });
   els.loopStart.addEventListener("click", startLoop);
   els.loopStop.addEventListener("click", stopLoop);
+  $("btn-loop-dumate").addEventListener("click", () => {
+    openDumateLoop().catch((err) => {
+      els.dumateError.textContent = err.message;
+      els.dumateError.hidden = false;
+    });
+  });
+  $("btn-dumate-close").addEventListener("click", () => { els.modalLoopDumate.hidden = true; });
+  els.dumateStart.addEventListener("click", startDumateLoop);
+  els.dumateStop.addEventListener("click", stopDumateLoop);
 
-  [els.modalCheckin, els.modalLoop].forEach((m) => {
+  [els.modalCheckin, els.modalLoop, els.modalLoopDumate].forEach((m) => {
     m.addEventListener("click", (e) => { if (e.target === m) m.hidden = true; });
   });
 
@@ -397,6 +526,7 @@
     if (e.key === "Escape") {
       els.modalCheckin.hidden = true;
       els.modalLoop.hidden = true;
+      els.modalLoopDumate.hidden = true;
     }
   });
 

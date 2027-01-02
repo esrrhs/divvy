@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/esrrhs/divvy/pkg/agent"
 	"github.com/esrrhs/divvy/pkg/backends"
 	"github.com/esrrhs/divvy/pkg/backends/cdp"
 	"github.com/esrrhs/divvy/pkg/backends/gui"
@@ -40,7 +41,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("divvy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, `divvy — 桌面 Agent 辅助工具（一键签到 / Loop Gemini）
+		fmt.Fprint(os.Stderr, `divvy — 桌面 Agent 辅助工具（一键签到 / Loop Gemini / Loop DuMate）
 
 用法:
   divvy [flags]
@@ -122,6 +123,11 @@ func run(args []string) error {
 	opts := []server.Option{
 		server.WithAgents(reg),
 		server.WithLogger(logger),
+	}
+	if ex, err := reg.Executor("dumate"); err == nil {
+		if l, ok := ex.(agent.Looper); ok {
+			opts = append(opts, server.WithDuMateLooper(l))
+		}
 	}
 	if t := strings.TrimSpace(*uiToken); t != "" {
 		opts = append(opts, server.WithToken(t))

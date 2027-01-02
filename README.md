@@ -2,10 +2,11 @@
 
 **桌面 Agent 辅助工具，单 exe。** 内置原生桌面窗口（WebView2），双击即用，不弹控制台、不拉起浏览器、不需要 Node。
 
-目前包含两个独立辅助功能：
+目前包含三个独立辅助功能：
 
 - **一键签到**：按顺序启动选中的 Agent 应用，完成每日签到后自动关闭。
 - **Loop Gemini**：监测 Gemini.app 的智能体任务，每做完一轮自动发送指定提示词，直到跑满轮数。
+- **Loop DuMate**：监测 DuMate（百度搭子）的任务，每做完一轮自动发送指定提示词，直到跑满轮数。
 
 ## 一键签到
 
@@ -30,6 +31,12 @@
 - 指定目标会话关键字（留空 = 不限制窗口）。
 
 Loop Gemini 仅支持 macOS，需要已打开目标 Gemini 会话并授予辅助功能权限。助手程序按以下顺序查找：`DIVVY_GEMINI_LOOP_BIN`、`~/Library/Application Support/divvy/bin/gemini-watchdog`、divvy 可执行文件同目录、`PATH`。
+
+## Loop DuMate
+
+在界面里打开「Loop DuMate」，填写提示词、循环次数后开始。divvy 通过 CDP 监测 DuMate（百度搭子）的任务：AI 每做完一轮就自动发送一次提示词，直到跑满轮数。默认提示词为「继续迭代这个项目，目标是完整实现JavaScript」，不新开会话，也不需要 Antigravity/agy，不会自动提交 git。
+
+Loop DuMate 通过 `--remote-debugging-port=9225` 驱动 DuMate，需要 DuMate 已登录且窗口可操作；如果 DuMate 正在运行但没有开启调试端口，divvy 会自动带调试端口重启它。Windows / macOS / Linux 均可使用（依赖 CDP 驱动）。
 
 ## 快速开始
 
@@ -88,8 +95,8 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 ## 单 exe
 
-- 窗口显示内置桌面 UI（一键签到、Loop Gemini），由 Go 嵌入的静态页面提供，不依赖 Node、外部浏览器或 sidecar。桌面窗口用系统 WebView2 运行时（Windows 10/11 自带）。运行日志在 `<datadir>/divvy.log`。
-- 签到截图、领取记录、Loop Gemini 日志存在用户数据目录；`-datadir` 可改。
+- 窗口显示内置桌面 UI（一键签到、Loop Gemini、Loop DuMate），由 Go 嵌入的静态页面提供，不依赖 Node、外部浏览器或 sidecar。桌面窗口用系统 WebView2 运行时（Windows 10/11 自带）。运行日志在 `<datadir>/divvy.log`。
+- 签到截图、领取记录、Loop Gemini 与 Loop DuMate 日志存在用户数据目录；`-datadir` 可改。
 - 跨平台构建：`GOOS=windows GOARCH=amd64 go build ./cmd/divvy`（UI 与 Windows 驱动可编译；窗口驱动目前仅 Windows 生效）。
 - `make build-windows` 直接产出 `bin/divvy.exe`。
 
@@ -97,6 +104,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o bin/divvy.exe ./cmd/divvy
 
 - 一键签到：Windows 10/11 支持 GUI/CDP 应用；macOS 支持 GUI 应用（走系统辅助功能 API，需授权）与 CDP 应用；Linux 可使用 CDP 应用，应用路径需自行配置。
 - Loop Gemini 仅支持 macOS。
+- Loop DuMate 通过 CDP 驱动 DuMate，Windows / macOS / Linux 均可使用；需要 DuMate 已登录。
 - 如果启动时报“无法创建桌面窗口”，安装 Microsoft Edge WebView2 Runtime，或临时用 `-web` 打开。
 - 应用需要已登录且窗口可操作。锁屏或尚未登录时会检测并直接报错，不会尝试绕过会话保护。
 

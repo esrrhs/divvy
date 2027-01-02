@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/esrrhs/divvy/pkg/backends"
 )
@@ -36,6 +37,12 @@ type fakePage struct {
 	scanLabels  []string
 	shot        []byte
 	dots        []carouselDot
+
+	// loop seams
+	loopBusy          time.Duration
+	loopBusyUntil     time.Time
+	loopAssistant     int
+	loopAssistantText string
 }
 
 func (f *fakePage) Assistant(context.Context) (assistantSnap, error) {
@@ -123,7 +130,17 @@ func (f *fakePage) ClickSend(context.Context) (bool, error) {
 	}
 	f.clicks++
 	f.composer = ""
+	if f.loopBusy > 0 {
+		f.loopBusyUntil = time.Now().Add(f.loopBusy)
+	}
 	return true, nil
+}
+
+func (f *fakePage) LoopState(context.Context) (loopState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	busy := time.Now().Before(f.loopBusyUntil)
+	return loopState{Busy: busy, AssistantCount: f.loopAssistant, AssistantText: f.loopAssistantText}, nil
 }
 
 func (f *fakePage) Body(context.Context) (string, error) {

@@ -37,6 +37,9 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		`id="btn-loop-gemini"`, `id="modal-loop-gemini"`, `id="loop-prompt"`,
 		`id="loop-times"`, `id="loop-commit-every"`, `id="loop-commit-prompt"`,
 		`id="loop-new-session-every"`, `id="btn-loop-start"`, `id="loop-log"`,
+		`id="btn-loop-dumate"`, `id="modal-loop-dumate"`, `id="dumate-prompt"`,
+		`id="dumate-times"`, `id="btn-dumate-start"`,
+		`id="dumate-log"`, "Loop DuMate", "继续迭代这个项目，目标是完整实现JavaScript",
 		`/app.css`, `/app.js`, "一键签到", "Loop Gemini",
 	} {
 		if !strings.Contains(html, needle) {
@@ -71,7 +74,9 @@ func TestStaticUIHasProductLoopHooks(t *testing.T) {
 		"/api/backends", "/api/checkin", "/api/accessibility-settings",
 		"btn-checkin-start", "checkin-list", "/api/loop-gemini",
 		"btn-loop-start", "loop-times", "loop-commit-every",
-		"loop-commit-prompt", "loop-new-session-every", "loop-log", "Bearer",
+		"loop-commit-prompt", "loop-new-session-every", "loop-log",
+		"/api/loop-dumate", "btn-dumate-start", "dumate-times",
+		"dumate-log", "继续迭代这个项目，目标是完整实现JavaScript", "Bearer",
 	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("app.js missing %q", needle)
@@ -121,6 +126,10 @@ func TestAuxiliaryAPIStillWorksAndConversationAPIRemoved(t *testing.T) {
 	status, snap := apiDo(t, http.MethodGet, apiBase(ts)+"/loop-gemini?token=test-token", nil)
 	if status != http.StatusOK || snap["running"] != false {
 		t.Fatalf("loop-gemini status=%d resp=%v", status, snap)
+	}
+	status, dsnap := apiDo(t, http.MethodGet, apiBase(ts)+"/loop-dumate?token=test-token", nil)
+	if status != http.StatusOK || dsnap["running"] != false {
+		t.Fatalf("loop-dumate status=%d resp=%v", status, dsnap)
 	}
 
 	removed := []struct {

@@ -44,6 +44,15 @@ type chromeSnap struct {
 	Buttons []string `json:"buttons"`
 }
 
+// loopState is one reading of the chat page used by the repeated-prompt loop:
+// whether the app is still generating, plus the newest assistant block for
+// change detection.
+type loopState struct {
+	Busy           bool   `json:"busy"`
+	AssistantCount int    `json:"assistantCount"`
+	AssistantText  string `json:"assistantText"`
+}
+
 // clickHit is the control a pattern matched: its label and its center in
 // viewport coordinates (for a real-mouse retry when a DOM click is ignored by
 // a web component).
@@ -97,6 +106,9 @@ type page interface {
 	Dots(ctx context.Context) ([]carouselDot, error)
 	// Screenshot captures the visible page as PNG (check-in evidence).
 	Screenshot(ctx context.Context) ([]byte, error)
+	// LoopState reports whether the app is generating and the newest
+	// assistant block, for the repeated-prompt loop.
+	LoopState(ctx context.Context) (loopState, error)
 	TextMatch(ctx context.Context, pattern string) (string, error)
 	VisibleText(ctx context.Context, selector string) (string, error)
 	FillInput(ctx context.Context, selector, text string) (bool, error)
@@ -126,6 +138,15 @@ type Driver struct {
 
 	// connect is a test seam; New installs the real CDP connector.
 	connect func(ctx context.Context) (page, string, error)
+	// loop holds the timing knobs of the repeated-prompt loop.
+	loop loopConfig
+}
+
+type loopConfig struct {
+	pollInterval     time.Duration
+	idleStable       time.Duration
+	startTimeout     time.Duration
+	minCycleInterval time.Duration
 }
 
 // launchExit records how a launched app process ended.
@@ -167,6 +188,12 @@ func New(p backends.Profile) (backends.Driver, error) {
 	}
 	d.quota, d.busy = quota, busy
 	d.connect = d.connectReal
+	d.loop = loopConfig{
+		pollInterval:     2 * time.Second,
+		idleStable:       6 * time.Second,
+		startTimeout:     60 * time.Second,
+		minCycleInterval: 10 * time.Second,
+	}
 	return d, nil
 }
 
@@ -891,6 +918,31 @@ func (p *wsPage) Screenshot(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("decode screenshot: %w", err)
 	}
 	return png, nil
+}
+
+// LoopState reads the generation status and newest assistant block. DuMate
+// renders a 停止 button while the assistant is running and marks each
+// assistant message with data-message-role="assistant" plus a block id.
+func (p *wsPage) LoopState(ctx context.Context) (loopState, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  const stopSel = 'button[class*="stopButton"], button[title="停止"], [aria-label="停止"]';
+  const busy = [...document.querySelectorAll(stopSel)].some(__vis) ||
+    [...document.querySelectorAll('[aria-label="发送中"], [class*="sendSpinner"]')].some(__vis);
+  const blocks = [...document.querySelectorAll('[data-message-role="assistant"][data-assistant-block-id]')].filter(__vis);
+  const last = blocks.length ? blocks[blocks.length - 1] : null;
+  const text = last ? (last.innerText || '').trim() : '';
+  return { busy: busy, assistantCount: blocks.length, assistantText: text.slice(0, 4000) };
+} catch (err) { return { busy: false, assistantCount: 0, assistantText: '' }; } })()`, visibleJS)
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return loopState{}, err
+	}
+	var s loopState
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return loopState{}, err
+	}
+	return s, nil
 }
 
 func (p *wsPage) TextMatch(ctx context.Context, pattern string) (string, error) {

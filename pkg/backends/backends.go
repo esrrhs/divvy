@@ -35,6 +35,8 @@ type (
 	CheckinRequest = agent.CheckinRequest
 	CheckinResult  = agent.CheckinResult
 	Checkiner      = agent.Checkiner
+	LoopRequest    = agent.LoopRequest
+	Looper         = agent.Looper
 )
 
 const (

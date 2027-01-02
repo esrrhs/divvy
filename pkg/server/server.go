@@ -39,6 +39,10 @@ type Server struct {
 
 	loopGeminiMu  sync.Mutex
 	loopGeminiJob *loopGeminiJob
+
+	loopDuMateMu  sync.Mutex
+	loopDuMateJob *loopDuMateJob
+	duMateLooper  agent.Looper
 }
 
 // Option customizes a Server.
@@ -75,6 +79,15 @@ func WithAgents(sup agent.Supervisor) Option {
 	return func(s *Server) {
 		if sup != nil {
 			s.agents = sup
+		}
+	}
+}
+
+// WithDuMateLooper installs the DuMate loop driver used by Loop DuMate.
+func WithDuMateLooper(l agent.Looper) Option {
+	return func(s *Server) {
+		if l != nil {
+			s.duMateLooper = l
 		}
 	}
 }
@@ -130,6 +143,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/loop-gemini", s.handleGetLoopGemini)
 	mux.HandleFunc("POST /api/loop-gemini", s.handleStartLoopGemini)
 	mux.HandleFunc("DELETE /api/loop-gemini", s.handleStopLoopGemini)
+	mux.HandleFunc("GET /api/loop-dumate", s.handleGetLoopDuMate)
+	mux.HandleFunc("POST /api/loop-dumate", s.handleStartLoopDuMate)
+	mux.HandleFunc("DELETE /api/loop-dumate", s.handleStopLoopDuMate)
 	mux.HandleFunc("POST /api/accessibility-settings", s.handleOpenAccessibilitySettings)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})

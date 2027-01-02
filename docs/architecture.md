@@ -1,12 +1,12 @@
 # 架构
 
-divvy 是一个单二进制的桌面 Agent 辅助工具，提供两个独立功能：**一键签到** 与 **Loop Gemini**。没有内置模型、任务循环或对话代理。
+divvy 是一个单二进制的桌面 Agent 辅助工具，提供三个独立功能：**一键签到**、**Loop Gemini** 与 **Loop DuMate**。没有内置模型、任务循环或对话代理。
 
 ## 模块
 
 ```
 cmd/divvy            单 exe 入口：flag、用户数据目录、注册驱动、启动 UI
-  └─ pkg/server      本地 HTTP API + 内置静态 UI + 签到/Loop Gemini 任务管理
+  └─ pkg/server      本地 HTTP API + 内置静态 UI + 签到/Loop Gemini/Loop DuMate 任务管理
        └─ pkg/backends   平台适配层 + 应用 profile + 签到/驱动实现
             ├─ gui         Windows UI Automation / macOS 辅助功能适配器
             └─ cdp         Chrome DevTools Protocol 适配器
@@ -31,6 +31,9 @@ pkg/desktop           桌面窗口（WebView2）与单实例激活
 | `GET /api/loop-gemini` | 读取 Loop Gemini 任务快照与日志 |
 | `POST /api/loop-gemini` | 启动 Loop Gemini |
 | `DELETE /api/loop-gemini` | 停止 Loop Gemini |
+| `GET /api/loop-dumate` | 读取 Loop DuMate 任务快照与日志 |
+| `POST /api/loop-dumate` | 启动 Loop DuMate |
+| `DELETE /api/loop-dumate` | 停止 Loop DuMate |
 | `POST /api/accessibility-settings` | macOS：打开系统辅助功能设置页 |
 
 其余路径由内置静态 UI 提供，未知路径回退到 `index.html`；未知的 `/api/*` 返回 404 JSON。
@@ -58,6 +61,15 @@ pkg/desktop           桌面窗口（WebView2）与单实例激活
 
 实际的 macOS 辅助功能操作由 `scripts/gemini-watchdog.swift` 构建出的助手程序完成。
 
+## Loop DuMate
+
+`pkg/server/loop_dumate.go` 管理进程内的 Loop DuMate 任务，通过 `agent.Looper` 接口调用 CDP 驱动（`pkg/backends/cdp/loop.go`）：
+
+- 解析并校验请求（提示词、循环次数），在 `<datadir>/loop-dumate-<时间>/watchdog.log` 记录日志。
+- 连接 DuMate 调试页面后，通过停止按钮判断 AI 是否正在生成；空闲稳定后发送提示词，发送后等待 AI 开始生成，超过等待时间按失败计数，连续失败自动停止。
+- 不新开会话，始终在当前 DuMate 会话里重复发送提示词。
+- 停止时取消任务 context，驱动退出并释放调试页面；不调用 Antigravity，也不执行 git 提交。
+
 ## 单实例与激活
 
 桌面模式按 data 目录持有命名 mutex；已有窗口时新进程只调用 `SwitchToThisWindow` 恢复旧窗口并退出。`SwitchToThisWindow` 绕过了 Windows 前台锁（普通 `SetForegroundWindow` 在后台进程会静默失败）。
@@ -65,7 +77,7 @@ pkg/desktop           桌面窗口（WebView2）与单实例激活
 ## 日志与数据
 
 - 服务端和驱动使用 `log/slog` 文本日志，写到 `<datadir>/divvy.log`（超过 5MB 轮转为 `divvy.log.1`）。默认 `info`，`-log-level debug` 增加轮询细节。日志不记录访问 token。
-- 数据目录：签到截图与领取记录在 `<datadir>/checkin/`，Loop Gemini 任务目录在 `<datadir>/loop-gemini-*/`。
+- 数据目录：签到截图与领取记录在 `<datadir>/checkin/`，Loop Gemini 任务目录在 `<datadir>/loop-gemini-*/`，Loop DuMate 任务目录在 `<datadir>/loop-dumate-*/`。
 - 启动默认打开原生 WebView2 桌面窗口；`-web` 退回浏览器，`-no-open` 用于服务器/CI。
 
 ## 安全

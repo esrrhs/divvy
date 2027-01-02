@@ -27,6 +27,11 @@
           <p class="muted">监测 Gemini.app 的智能体任务，每完成一轮自动发送提示词，直到跑满指定轮数。</p>
           <button type="button" id="btn-loop-gemini" class="btn primary">打开 Loop Gemini</button>
         </div>
+        <div class="tool-card">
+          <h2>Loop DuMate</h2>
+          <p class="muted">监测 DuMate（百度搭子）的任务，每完成一轮自动发送提示词，直到跑满指定轮数。</p>
+          <button type="button" id="btn-loop-dumate" class="btn primary">打开 Loop DuMate</button>
+        </div>
       </section>
     </main>
   </div>
@@ -86,6 +91,31 @@
         <button type="button" id="btn-loop-close" class="btn">关闭</button>
         <button type="button" id="btn-loop-stop" class="btn danger" hidden>停止</button>
         <button type="button" id="btn-loop-start" class="btn primary">开始循环</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-loop-dumate" class="modal" hidden>
+    <div class="modal-card modal-card-stack">
+      <div class="modal-scroll">
+      <h2>Loop DuMate</h2>
+      <p class="muted">监测 DuMate（百度搭子）的智能体任务，AI 每做完一轮就自动发送下面的提示词，直到跑满指定轮数。需要 DuMate 已登录；未开启调试端口时 divvy 会自动带调试端口重启 DuMate。</p>
+      <label class="field">
+        提示词
+        <textarea id="dumate-prompt" rows="3" placeholder="继续迭代这个项目，目标是完整实现JavaScript">继续迭代这个项目，目标是完整实现JavaScript</textarea>
+      </label>
+      <label class="field">
+        循环次数
+        <input type="number" id="dumate-times" min="1" max="9999" value="30">
+      </label>
+      <p id="dumate-summary" class="muted"></p>
+      <p id="dumate-error" class="error" hidden></p>
+      <pre id="dumate-log" class="loop-log" hidden></pre>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-dumate-close" class="btn">关闭</button>
+        <button type="button" id="btn-dumate-stop" class="btn danger" hidden>停止</button>
+        <button type="button" id="btn-dumate-start" class="btn primary">开始循环</button>
       </div>
     </div>
   </div>

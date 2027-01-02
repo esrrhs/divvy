@@ -135,6 +135,22 @@ type Checkiner interface {
 	Checkin(ctx context.Context, req CheckinRequest) (CheckinResult, error)
 }
 
+// LoopRequest configures a repeated-prompt run against one agent app: every
+// time the assistant finishes a round, the same prompt is sent again until
+// Loops rounds have been sent.
+type LoopRequest struct {
+	Prompt string
+	Loops  int
+	Log    *slog.Logger
+}
+
+// Looper is an optional Executor capability: drive the app in a loop,
+// resending a prompt each time the AI finishes a round. onLog receives
+// human-readable progress lines (round sends, waits, errors).
+type Looper interface {
+	Loop(ctx context.Context, req LoopRequest, onLog func(string)) error
+}
+
 // EmptySupervisor is the zero supervisor used before an adapter is installed.
 type EmptySupervisor struct{}
 
