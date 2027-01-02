@@ -22,9 +22,9 @@ func newCheckinDriver(t *testing.T, pg page) *Driver {
 	return d
 }
 
-// A disappearing entry is proof the app accepted the click: the result must be
-// verified and carry the clicked label plus the screenshot.
-func TestCheckinVerifiedWhenEntryDisappears(t *testing.T) {
+// A disappearing entry is not proof of a credit change: every app must show
+// newly arrived credit/success copy (or a balance increase) to verify.
+func TestCheckinEntryDisappearsWithoutCreditProofIsNotVerified(t *testing.T) {
 	pg := &fakePage{
 		clickLabels: []string{"立即领取"},
 		textMatches: map[string]string{`^(立即领取|签到)$`: ""},
@@ -33,11 +33,79 @@ func TestCheckinVerifiedWhenEntryDisappears(t *testing.T) {
 	d := newCheckinDriver(t, pg)
 
 	label, detail, verified := d.clickAndVerifyWithin(context.Background(), pg, time.Second, time.Second)
-	if label != "立即领取" || !verified {
-		t.Fatalf("label=%q verified=%v detail=%q", label, verified, detail)
+	if label != "立即领取" || verified {
+		t.Fatalf("entry gone alone must not verify: label=%q verified=%v detail=%q", label, verified, detail)
 	}
-	if !strings.Contains(detail, "入口已消失") {
-		t.Fatalf("detail should explain the proof: %q", detail)
+	if !strings.Contains(detail, "未检测到积分到账") {
+		t.Fatalf("detail should explain the missing credit proof: %q", detail)
+	}
+}
+
+// A card's static reward copy ("领积分+500") is already on screen before the
+// click, so it must not be mistaken for newly arrived credits.
+func TestCheckinStaticCreditCopyIsNotNewProof(t *testing.T) {
+	p := checkinProfile()
+	pg := &fakePage{
+		clickLabels: []string{"立即签到"},
+		scanLabels:  []string{"双端签到领积分+500"},
+		textMatches: map[string]string{
+			`^(立即领取|签到)$`:               "",
+			backends.CheckinSuccessHint: "双端签到领积分+500",
+		},
+	}
+	d := newFakeDriver(t, p, pg)
+	label, detail, verified := d.clickAndVerifyWithin(context.Background(), pg, 100*time.Millisecond, 200*time.Millisecond)
+	if label == "" || verified {
+		t.Fatalf("static card copy must not verify: label=%q verified=%v detail=%q", label, verified, detail)
+	}
+	if !strings.Contains(detail, "未检测到积分到账") {
+		t.Fatalf("detail should explain the missing credit proof: %q", detail)
+	}
+}
+
+// A numeric balance increase is actual credit-change evidence.
+func TestCheckinBalanceIncreaseVerifies(t *testing.T) {
+	p := checkinProfile()
+	p.Checkin.BalancePattern = `积分\s*\d+\s*[+＋]\s*([\d,，]+)`
+	pg := &fakePage{
+		clickLabels: []string{"立即签到"},
+		body:        []string{"积分 0 + 11,000", "积分 0 + 11,400"},
+	}
+	d := newFakeDriver(t, p, pg)
+	label, detail, verified := d.clickAndVerifyWithin(context.Background(), pg, 100*time.Millisecond, 500*time.Millisecond)
+	if label != "立即签到" || !verified || !strings.Contains(detail, "积分余额 11000 → 11400") {
+		t.Fatalf("balance increase must verify: label=%q verified=%v detail=%q", label, verified, detail)
+	}
+}
+
+// Explicit credit arrival or a numeric balance increase verifies every app.
+func TestCheckinRequiresCreditProof(t *testing.T) {
+	p := checkinProfile()
+
+	pg := &fakePage{
+		clickLabels: []string{"立即领取"},
+		textMatches: map[string]string{`^(立即领取|签到)$`: ""},
+	}
+	d := newFakeDriver(t, p, pg)
+	label, detail, verified := d.clickAndVerifyWithin(context.Background(), pg, 100*time.Millisecond, 200*time.Millisecond)
+	if label != "立即领取" || verified {
+		t.Fatalf("entry gone alone must not verify: label=%q verified=%v detail=%q", label, verified, detail)
+	}
+	if !strings.Contains(detail, "未检测到积分到账") {
+		t.Fatalf("detail should explain the missing credit proof: %q", detail)
+	}
+
+	pg2 := &fakePage{
+		clickLabels: []string{"立即领取"},
+		textMatches: map[string]string{
+			`^(立即领取|签到)$`:               "",
+			backends.CheckinSuccessHint: "今日礼包已到账",
+		},
+	}
+	d2 := newFakeDriver(t, p, pg2)
+	label, detail, verified = d2.clickAndVerifyWithin(context.Background(), pg2, 100*time.Millisecond, 200*time.Millisecond)
+	if label != "立即领取" || !verified || !strings.Contains(detail, "今日礼包已到账") {
+		t.Fatalf("credit arrival must verify: label=%q verified=%v detail=%q", label, verified, detail)
 	}
 }
 
@@ -53,7 +121,7 @@ func TestCheckinUnverifiedWhenEntryStays(t *testing.T) {
 	if label != "立即领取" || verified {
 		t.Fatalf("label=%q verified=%v detail=%q", label, verified, detail)
 	}
-	if !strings.Contains(detail, "未检测到确认") {
+	if !strings.Contains(detail, "未检测到积分到账") {
 		t.Fatalf("detail should say the click was not confirmed: %q", detail)
 	}
 }
@@ -128,11 +196,25 @@ func TestCheckinFlowAttachesEvidence(t *testing.T) {
 // panel-opening steps can be tested without a real app.
 type stagedPage struct {
 	*fakePage
-	visible map[string]bool
-	clicks  []string
+	visible   map[string]bool
+	clicks    []string
+	blocked   bool
+	dismissed int
+}
+
+func (s *stagedPage) DismissOverlay(context.Context) (string, error) {
+	if !s.blocked {
+		return "", nil
+	}
+	s.blocked = false
+	s.dismissed++
+	return "关闭", nil
 }
 
 func (s *stagedPage) TextMatch(_ context.Context, pattern string) (string, error) {
+	if pattern == backends.CheckinSuccessHint && s.visible[pattern] {
+		return "签到成功，积分 +100", nil
+	}
 	if s.visible[pattern] {
 		return pattern, nil
 	}
@@ -141,6 +223,9 @@ func (s *stagedPage) TextMatch(_ context.Context, pattern string) (string, error
 
 func (s *stagedPage) Click(_ context.Context, selector string) (bool, error) {
 	s.clicks = append(s.clicks, "css:"+selector)
+	if s.blocked {
+		return false, nil
+	}
 	if selector == `button[class*="accountTrigger"]` {
 		s.visible[`^每日签到$`] = true
 	}
@@ -149,12 +234,16 @@ func (s *stagedPage) Click(_ context.Context, selector string) (bool, error) {
 
 func (s *stagedPage) ClickTextHit(_ context.Context, pattern string) (clickHit, error) {
 	s.clicks = append(s.clicks, "text:"+pattern)
+	if s.blocked {
+		return clickHit{}, nil
+	}
 	switch pattern {
 	case `^每日签到$`:
 		s.visible[traceEntryPattern] = true
 		return clickHit{Label: "每日签到"}, nil
 	case traceEntryPattern:
 		delete(s.visible, pattern)
+		s.visible[backends.CheckinSuccessHint] = true
 		return clickHit{Label: "签到"}, nil
 	}
 	return clickHit{}, nil
@@ -189,6 +278,37 @@ func TestCheckinWalksPanelSteps(t *testing.T) {
 	}
 	if len(pg.clicks) < 3 || !strings.HasPrefix(pg.clicks[0], "css:") {
 		t.Fatalf("steps were not pressed in order: %v", pg.clicks)
+	}
+}
+
+// A modal overlay intercepts the real mouse clicks the menu steps rely on
+// (MiniMax shows a post-update dialog). It must be closed before the steps,
+// and the detail must name that it happened.
+func TestCheckinDismissesBlockingOverlayBeforeSteps(t *testing.T) {
+	pg := &stagedPage{
+		fakePage: &fakePage{shot: []byte{7}},
+		visible:  map[string]bool{},
+		blocked:  true,
+	}
+	p := testProfile("")
+	p.Name = "minimax"
+	p.Checkin = backends.CheckinProfile{
+		Steps:   []string{`css=[data-testid="sidebar-user-menu-trigger"]`, `^每日签到$`},
+		Pattern: traceEntryPattern,
+	}
+	d := newFakeDriver(t, p.Normalize(), pg)
+
+	res := backends.CheckinResult{}
+	d.applyCheckin(context.Background(), pg, &res)
+
+	if !res.Clicked || !res.Verified {
+		t.Fatalf("clicked=%v verified=%v detail=%q", res.Clicked, res.Verified, res.Detail)
+	}
+	if pg.dismissed != 1 {
+		t.Fatalf("overlay should be dismissed once, got %d", pg.dismissed)
+	}
+	if !strings.Contains(res.Detail, "关闭弹窗「关闭」") {
+		t.Fatalf("detail should name the dismissed overlay: %q", res.Detail)
 	}
 }
 
@@ -296,6 +416,7 @@ type carouselPage struct {
 	dots     []carouselDot
 	rewardAt float64
 	entry    bool
+	proved   bool
 	pressed  []float64
 }
 
@@ -310,6 +431,9 @@ func (c *carouselPage) ClickAt(_ context.Context, x, y float64) error {
 }
 
 func (c *carouselPage) TextMatch(_ context.Context, pattern string) (string, error) {
+	if pattern == backends.CheckinSuccessHint && c.proved {
+		return "领取成功", nil
+	}
 	if c.entry && pattern == traceEntryPattern {
 		return "立即领取", nil
 	}
@@ -318,8 +442,9 @@ func (c *carouselPage) TextMatch(_ context.Context, pattern string) (string, err
 
 func (c *carouselPage) ClickTextHit(_ context.Context, pattern string) (clickHit, error) {
 	if pattern == traceEntryPattern && c.entry {
-		// Claiming removes the card, which is the confirmation signal.
+		// Claiming removes the card and shows a credit-arrival toast.
 		c.entry = false
+		c.proved = true
 		return clickHit{Label: "立即领取", X: 40, Y: 40}, nil
 	}
 	return clickHit{}, nil

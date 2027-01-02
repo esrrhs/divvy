@@ -92,8 +92,9 @@ func VisualCheckin(ctx context.Context, p backends.Profile, req backends.Checkin
 
 // applyVisualCheckin polls window reads until the check-in entry shows up,
 // presses it at its screen position and proves the claim with a follow-up
-// read: a success toast, or the entry gone. The same pattern and done hints
-// as the CDP flow are matched against the recognized text.
+// read: newly appeared credit-arrival copy or a numeric balance increase. The
+// entry disappearing alone is never proof. The same pattern and done hints as
+// the CDP flow are matched against the recognized text.
 func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backends.CheckinResult) {
 	defer func() {
 		// One line holds the whole verdict; the UI truncates detail, the log
@@ -119,7 +120,19 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 	pendingRe := regexp.MustCompile(compactCJK(backends.CheckinPendingHint))
 
 	deadline := time.Now().Add(guiClickWaitFor(d.profile))
+	// Self-drawn apps may defer mounting their daily card until the window
+	// receives a pointer gesture; a background poke wakes it without focus.
+	var poker windowPoker
+	var winW, winH int
+	if d.profile.Checkin.Visual {
+		poker, _ = d.auto.(windowPoker)
+		if poker != nil {
+			winW, winH = d.windowSize(ctx, hwnd)
+		}
+	}
+	var lastPoke time.Time
 	clicks, lines := 0, 0
+	entryGoneNoProof := false
 	for {
 		got, rerr := reader.OCR(ctx, hwnd)
 		if rerr != nil {
@@ -143,6 +156,19 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 		}
 		hit := ocrMatch(got.Lines, entryRe)
 		if hit == nil {
+			if poker != nil && winW > 0 && winH > 0 && time.Now().Before(deadline) &&
+				(lastPoke.IsZero() || time.Since(lastPoke) >= 8*time.Second) {
+				lastPoke = time.Now()
+				if ok, err := poker.Poke(ctx, hwnd, float64(winW)*0.92, float64(winH)*0.88); err != nil {
+					d.logInfo("checkin visual poke failed", "profile", d.profile.Name, "error", err)
+				} else if ok {
+					d.logInfo("checkin visual poked", "profile", d.profile.Name)
+					if !sleepCtx(ctx, 900*time.Millisecond) || !time.Now().Before(deadline) {
+						break
+					}
+					continue
+				}
+			}
 			if !time.Now().Before(deadline) || !sleepCtx(ctx, ocrPoll) {
 				break
 			}
@@ -150,6 +176,8 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 		}
 		d.logInfo("checkin ocr entry", "profile", d.profile.Name, "label", compactCJK(hit.Text),
 			"box", fmt.Sprintf("%d,%d %dx%d", hit.X, hit.Y, hit.W, hit.H))
+		beforeProof := ocrProofLabels(got.Lines, successRe)
+		beforeBalance, hasBalance := backends.ParseCheckinBalance(d.profile.Checkin.BalancePattern, ocrText(got.Lines))
 		if !d.clickOCRLine(ctx, hwnd, got, *hit) {
 			if !sleepCtx(ctx, ocrPoll) {
 				break
@@ -159,19 +187,28 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 		clicks++
 		res.Clicked = true
 		res.ClickedLabel = compactCJK(hit.Text)
-		if landed := d.visualConfirmed(ctx, hwnd, reader, entryRe, successRe, pendingRe); landed != "" {
+		landed, entryGone := d.visualConfirmed(ctx, hwnd, reader, entryRe, successRe, pendingRe, beforeProof, beforeBalance, hasBalance)
+		if landed != "" {
 			res.Verified = true
 			res.Detail = "已点击「" + res.ClickedLabel + "」" + landed
 			d.attachEvidence(ctx, hwnd, res)
 			res.Note = res.Detail
 			return
 		}
+		if entryGone {
+			entryGoneNoProof = true
+			break
+		}
 		if clicks >= visualMaxClicks || !time.Now().Before(deadline) {
 			break
 		}
 	}
 	if res.Clicked {
-		res.Detail = "已点击「" + res.ClickedLabel + "」，但未检测到确认提示"
+		if entryGoneNoProof {
+			res.Detail = "已点击「" + res.ClickedLabel + "」，入口已消失，但未检测到积分到账证据，未确认成功"
+		} else {
+			res.Detail = "已点击「" + res.ClickedLabel + "」，但未检测到积分到账证据，未确认成功"
+		}
 	} else {
 		res.Detail = "未找到签到入口"
 		if lines > 0 {
@@ -182,12 +219,16 @@ func (d *Driver) applyVisualCheckin(ctx context.Context, hwnd int64, res *backen
 	res.Note = res.Detail
 }
 
-// visualConfirmed waits for the app to confirm the click: a success toast the
-// OCR reads, or the entry gone from the window. It mirrors the CDP proof,
-// including the in-flight state that must not read as "entry gone".
+// visualConfirmed waits for actual credit-change proof that the OCR reads:
+// a new credit-arrival/success line that was not on screen before the click
+// (领取成功, 今日礼包已到账, 获得 N Credits, +N ✓, ...), or a numeric balance
+// increase. Entry disappearance and bare claimed-state chips are not proof.
+// The returned bool reports whether the entry vanished during the wait.
 func (d *Driver) visualConfirmed(ctx context.Context, hwnd int64, reader ocrReader,
-	entryRe, successRe, pendingRe *regexp.Regexp) string {
+	entryRe, successRe, pendingRe *regexp.Regexp, beforeProof map[string]bool,
+	beforeBalance int64, hasBalance bool) (string, bool) {
 	deadline := time.Now().Add(guiVerifyWait)
+	entryGone := false
 	for time.Now().Before(deadline) {
 		got, err := reader.OCR(ctx, hwnd)
 		if err != nil {
@@ -197,8 +238,13 @@ func (d *Driver) visualConfirmed(ctx context.Context, hwnd int64, reader ocrRead
 			}
 			continue
 		}
-		if msg := ocrMatch(got.Lines, successRe); msg != nil {
-			return "，出现确认：「" + backends.Summarize(compactCJK(msg.Text), 60) + "」"
+		if hasBalance {
+			if after, ok := backends.ParseCheckinBalance(d.profile.Checkin.BalancePattern, ocrText(got.Lines)); ok && after > beforeBalance {
+				return fmt.Sprintf("，积分余额 %d → %d", beforeBalance, after), entryGone
+			}
+		}
+		if msg := ocrNewProof(got.Lines, successRe, beforeProof); msg != "" {
+			return "，出现确认：「" + backends.Summarize(msg, 60) + "」", entryGone
 		}
 		if pending := ocrMatch(got.Lines, pendingRe); pending != nil {
 			if !sleepCtx(ctx, 700*time.Millisecond) {
@@ -207,10 +253,43 @@ func (d *Driver) visualConfirmed(ctx context.Context, hwnd int64, reader ocrRead
 			continue
 		}
 		if ocrMatch(got.Lines, entryRe) == nil {
-			return "，入口已消失"
+			entryGone = true
 		}
 		if !sleepCtx(ctx, 700*time.Millisecond) {
 			break
+		}
+	}
+	return "", entryGone
+}
+
+// ocrText joins recognized lines for balance extraction.
+func ocrText(lines []OCRLine) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line.Text)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// ocrProofLabels snapshots the recognized proof labels present before the
+// click, so static reward copy cannot be mistaken for newly arrived credits.
+func ocrProofLabels(lines []OCRLine, successRe *regexp.Regexp) map[string]bool {
+	out := map[string]bool{}
+	for _, line := range lines {
+		if t := compactCJK(line.Text); t != "" && successRe.MatchString(t) {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// ocrNewProof returns the first recognized credit proof line that was not
+// present before the click.
+func ocrNewProof(lines []OCRLine, successRe *regexp.Regexp, before map[string]bool) string {
+	for _, line := range lines {
+		if t := compactCJK(line.Text); t != "" && successRe.MatchString(t) && !before[t] {
+			return t
 		}
 	}
 	return ""

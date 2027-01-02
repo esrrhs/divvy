@@ -313,6 +313,25 @@ func TestFindWindowPrefersTitleMatchAndBiggerWindow(t *testing.T) {
 	}
 }
 
+// Another app whose window title merely contains the configured title keyword
+// (a Trae conversation titled "修复豆包签到") must never be picked for a GUI
+// backend that names its process.
+func TestFindWindowRequiresConfiguredProcess(t *testing.T) {
+	auto := &fakeAuto{wins: []Window{
+		{PID: 1, Hwnd: 10, Title: "修复豆包签到", Process: "Trae CN", Width: 1936, Height: 1048},
+	}}
+	d := newTestDriver(t, auto)
+	if win, ok := d.findWindow(context.Background()); ok {
+		t.Fatalf("foreign process window picked: %+v", win)
+	}
+
+	auto.wins = append(auto.wins, Window{PID: 2, Hwnd: 20, Title: "豆包工作", Process: "FakeApp", Width: 1200, Height: 800})
+	win, ok := d.findWindow(context.Background())
+	if !ok || win.Hwnd != 20 {
+		t.Fatalf("win = %+v ok=%v", win, ok)
+	}
+}
+
 func TestWaitContentWaitsForWindowContent(t *testing.T) {
 	auto := &fakeAuto{snaps: []Snapshot{{}, {Texts: stringList{"你好"}}}}
 	driver := &Driver{profile: backends.Profile{Name: "example"}, auto: auto}

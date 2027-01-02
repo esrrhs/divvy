@@ -19,7 +19,7 @@ func TestOpenAccessibilitySettings(t *testing.T) {
 		return nil
 	}
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	status, resp := apiDo(t, http.MethodPost, apiBase(ts)+"/accessibility-settings?token=test-token", nil)
 	if status != http.StatusOK || !called {
@@ -34,7 +34,7 @@ func TestOpenAccessibilitySettingsReportsFailure(t *testing.T) {
 		return errors.New("open failed")
 	}
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	status, resp := apiDo(t, http.MethodPost, apiBase(ts)+"/accessibility-settings?token=test-token", nil)
 	if status != http.StatusInternalServerError || resp["error"] != "open failed" {

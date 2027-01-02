@@ -11,6 +11,53 @@ import (
 	"time"
 )
 
+// Credit arrival / numeric delta must count as proof; bare claimed-state chips
+// and card descriptions that merely say "签到领积分" must not.
+func TestCheckinSuccessHintRequiresConfirmationCopy(t *testing.T) {
+	re := regexp.MustCompile(CheckinSuccessHint)
+	for _, s := range []string{
+		"领取成功",
+		"领取成功！获得 100 Credits",
+		"今日礼包已到账",
+		"+100 ✓",
+		"积分 +100",
+		"签到成功，获得 300 额度",
+	} {
+		if !re.MatchString(s) {
+			t.Errorf("success hint missed %q", s)
+		}
+	}
+	for _, s := range []string{
+		"Buddy加油站",
+		"每日可领 100 积分，有效期为领取之日 起1个月",
+		"Buddy加油站 签到领积分",
+		"邀请好友赚积分，最高得3万！",
+		"今日已签到",
+		"今日已领取",
+		"已签到",
+		"已领取",
+		"明天再来",
+		"签到得 400",
+	} {
+		if re.MatchString(s) {
+			t.Errorf("success hint false-matched %q", s)
+		}
+	}
+}
+
+func TestParseCheckinBalance(t *testing.T) {
+	got, ok := ParseCheckinBalance(`积分\s*\d+\s*[+＋]\s*([\d,，]+)`, "M Plan 未订阅 积分 0 + 11,000 查看用量")
+	if !ok || got != 11000 {
+		t.Fatalf("balance = %d,%v want 11000,true", got, ok)
+	}
+	if _, ok := ParseCheckinBalance("", "积分 +100"); ok {
+		t.Fatal("empty pattern must not parse a balance")
+	}
+	if _, ok := ParseCheckinBalance(`积分\s*([\d,，]+)`, "没有余额字段"); ok {
+		t.Fatal("missing balance must not parse")
+	}
+}
+
 func TestProfileNormalizeDefaults(t *testing.T) {
 	p := Profile{Name: "  Qoder "}.Normalize()
 	if p.Name != "qoder" {
@@ -68,6 +115,33 @@ func TestDuMateCheckinWaitsForLateRewardCard(t *testing.T) {
 		}
 	}
 	t.Fatal("DuMate default profile not found")
+}
+
+// 豆包工作's self-drawn window exposes no UIA controls; its built-in profile
+// must locate the entry by OCR text instead of a fixed xy coordinate.
+func TestDoubaoCheckinUsesVisualTextMatching(t *testing.T) {
+	for _, p := range DefaultProfiles() {
+		if p.Name != "doubao" {
+			continue
+		}
+		if !p.Checkin.Visual {
+			t.Fatal("Doubao check-in must use visual OCR mode")
+		}
+		if len(p.Checkin.Steps) != 0 {
+			t.Fatalf("Doubao check-in still has fixed steps: %v", p.Checkin.Steps)
+		}
+		re, err := regexp.Compile(p.Checkin.Pattern)
+		if err != nil {
+			t.Fatalf("Doubao check-in pattern invalid: %v", err)
+		}
+		for _, label := range []string{"立即签到", "签到"} {
+			if !re.MatchString(label) {
+				t.Fatalf("Doubao check-in pattern does not match %q", label)
+			}
+		}
+		return
+	}
+	t.Fatal("Doubao default profile not found")
 }
 
 func TestMergeProfilesKeepsBaseDefaults(t *testing.T) {

@@ -86,6 +86,11 @@ type page interface {
 	ClickAt(ctx context.Context, x, y float64) error
 	// ScanText lists visible control labels matching a pattern.
 	ScanText(ctx context.Context, pattern string, limit int) ([]string, error)
+	// DismissOverlay closes a modal/promo layer that covers the window and
+	// would swallow clicks meant for the page below it (MiniMax shows an
+	// "更新已来" dialog after an app update). It returns the close control's
+	// label, or "" when no such overlay is present.
+	DismissOverlay(ctx context.Context) (string, error)
 	// Dots locates the indicator dots of a floating card carousel. The cards
 	// behind them differ (daily reward vs. promo), so the check-in needs a
 	// way to flip through them.
@@ -736,6 +741,67 @@ func (p *wsPage) ScanText(ctx context.Context, pattern string, limit int) ([]str
 	return labels, nil
 }
 
+// DismissOverlay presses the close control of a modal layer that covers most
+// of the viewport. The check-in steps click through the app's own menus, and a
+// full-screen promo/update dialog intercepts those real mouse clicks even
+// though the underlying DOM is still present. Only close controls that sit
+// inside a large fixed/absolute overlay are considered: the always-visible
+// "升级套餐" pill and the native titlebar button are not blockers and must not
+// be pressed.
+func (p *wsPage) DismissOverlay(ctx context.Context) (string, error) {
+	expr := fmt.Sprintf(`(() => { try {
+  %s
+  %s
+  %s
+  const vw = innerWidth || 0, vh = innerHeight || 0;
+  if (!vw || !vh) return null;
+  const closeRe = /^(关闭|close|dismiss|×|✕|✖|x)$/i;
+  const inOverlay = el => {
+    let n = el;
+    for (let i = 0; i < 10 && n; i++) {
+      const cs = getComputedStyle(n);
+      if (cs && (cs.position === 'fixed' || cs.position === 'absolute')) {
+        const r = n.getBoundingClientRect();
+        if (r.width >= vw * 0.4 && r.height >= vh * 0.4) return true;
+      }
+      n = n.parentElement || (n.getRootNode && n.getRootNode().host);
+    }
+    return false;
+  };
+  const hits = roots.flatMap(r => [...r.querySelectorAll('button,[role="button"],a,div,span')])
+    .filter(e => {
+      if (!__vis(e)) return false;
+      const label = __label(e).trim();
+      const cls = typeof e.className === 'string' ? e.className : '';
+      const named = closeRe.test(label) || /(^|[-_ ])(close|dismiss)([-_ ]|$)/i.test(cls);
+      if (!named) return false;
+      const b = e.getBoundingClientRect();
+      if (b.width < 8 || b.height < 8 || b.width > 80 || b.height > 80) return false;
+      return inOverlay(e);
+    });
+  if (!hits.length) return null;
+  const target = hits[hits.length - 1];
+  const label = __label(target).trim() || '关闭';
+  const r = target.getBoundingClientRect();
+  return { label: label, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+} catch (err) { return null; } })()`, visibleJS, rootsJS, labelJS)
+	raw, err := p.eval(ctx, expr)
+	if err != nil {
+		return "", err
+	}
+	var hit *clickHit
+	if err := json.Unmarshal(raw, &hit); err != nil {
+		return "", err
+	}
+	if hit == nil || strings.TrimSpace(hit.Label) == "" {
+		return "", nil
+	}
+	if err := p.ClickAt(ctx, hit.X, hit.Y); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(hit.Label), nil
+}
+
 // Dots finds the indicator dots of a floating card carousel: tiny, roughly
 // square elements sitting inside a fixed-position overlay. WorkBuddy keeps
 // its daily reward on one card of a four-card bubble and reopens on whichever
@@ -833,16 +899,16 @@ func (p *wsPage) TextMatch(ctx context.Context, pattern string) (string, error) 
   %s
   %s
   const re = new RegExp(%s);
-  let last = '';
+  let best = '';
   for (const r of roots) {
     for (const e of r.querySelectorAll(%s)) {
       if (!__vis(e)) continue;
       const t = __label(e);
       if (!t || t.length > 160 || !re.test(t)) continue;
-      last = t;
+      if (!best || t.length < best.length) best = t;
     }
   }
-  return last;
+  return best;
 } catch (err) { return ''; } })()`, visibleJS, rootsJS, labelJS, q(pattern), clickableSel)
 	raw, err := p.eval(ctx, expr)
 	if err != nil {

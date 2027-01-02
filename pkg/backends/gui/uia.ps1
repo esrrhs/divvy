@@ -77,6 +77,9 @@ public static class DivvyNative {
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT pt);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint flags);
 }
 "@
@@ -344,7 +347,15 @@ function Ensure-Foreground {
       if ($fgThread -ne 0 -and $fgThread -ne $myThread) {
         [void][DivvyNative]::AttachThreadInput($myThread, $fgThread, $true)
       }
-      [void][DivvyNative]::ShowWindow([IntPtr]$Hwnd, 9)
+      # SW_RESTORE un-maximizes a maximized window, which resized WorkBuddy
+      # from 1936x1048 to 1200x800 right before a click whose coordinates had
+      # been read from the maximized capture. Only restore when minimized;
+      # otherwise SW_SHOW activates the window without changing its bounds.
+      if ([DivvyNative]::IsIconic([IntPtr]$Hwnd)) {
+        [void][DivvyNative]::ShowWindow([IntPtr]$Hwnd, 9)
+      } else {
+        [void][DivvyNative]::ShowWindow([IntPtr]$Hwnd, 5)
+      }
       # SwitchToThisWindow bypasses the Windows foreground lock that makes a
       # plain SetForegroundWindow fail for a background process.
       [void][DivvyNative]::SwitchToThisWindow([IntPtr]$Hwnd, $true)
@@ -414,6 +425,14 @@ function Invoke-ClickAt([double]$fx, [double]$fy) {
 }
 
 function Invoke-ClickXY {
+  # A real mouse click lands wherever the window is visible; without bringing
+  # it forward another window at the same screen point would swallow it. Do
+  # this before reading the bounds so a restored window cannot leave stale
+  # coordinates behind.
+  if (-not (Ensure-Foreground)) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
+    return
+  }
   $b = Get-WindowBounds
   $w = $b[0]
   $h = $b[1]
@@ -429,17 +448,40 @@ function Invoke-ClickXY {
     Write-Result ([pscustomobject]@{ ok = $false; reason = 'click point is outside the window' })
     return
   }
-  # A real mouse click lands wherever the window is visible; without bringing
-  # it forward another window at the same screen point would swallow it.
-  if (-not (Ensure-Foreground)) {
-    Write-Result ([pscustomobject]@{ ok = $false; reason = 'could not bring the window to the foreground' })
-    return
-  }
   [void][DivvyNative]::SetCursorPos($x, $y)
   [DivvyNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 60
   [DivvyNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 200
+  Write-Result ([pscustomobject]@{ ok = $true })
+}
+
+function Invoke-Poke {
+  # A background click posted straight to the window: no foreground switch and
+  # no cursor movement. Some self-drawn apps defer their daily-reward bubble
+  # until the page sees a pointer gesture (豆包工作), so a click on an empty
+  # corner wakes it without touching any control.
+  $b = Get-WindowBounds
+  $w = $b[0]
+  $h = $b[1]
+  $left = $b[2]
+  $top = $b[3]
+  if ($w -le 0 -or $h -le 0) {
+    Write-Result ([pscustomobject]@{ ok = $false; reason = 'window has no size' })
+    return
+  }
+  $x = [int]($left + $FromLeft)
+  $y = [int]($top + $h - $FromBottom)
+  $pt = New-Object 'DivvyNative+POINT'
+  $pt.X = $x
+  $pt.Y = $y
+  [void][DivvyNative]::ScreenToClient([IntPtr]$Hwnd, [ref]$pt)
+  $lp = [IntPtr]([int64](($pt.Y -shl 16) -bor ($pt.X -band 0xffff)))
+  [void][DivvyNative]::PostMessage([IntPtr]$Hwnd, 0x0200, [IntPtr]::Zero, $lp)
+  Start-Sleep -Milliseconds 40
+  [void][DivvyNative]::PostMessage([IntPtr]$Hwnd, 0x0201, [IntPtr]1, $lp)
+  Start-Sleep -Milliseconds 70
+  [void][DivvyNative]::PostMessage([IntPtr]$Hwnd, 0x0202, [IntPtr]::Zero, $lp)
   Write-Result ([pscustomobject]@{ ok = $true })
 }
 
@@ -952,6 +994,7 @@ try {
     'probe' { Invoke-Probe }
     'click-name' { Invoke-ClickName }
     'click-xy' { Invoke-ClickXY }
+    'poke' { Invoke-Poke }
     'set-edit' { Invoke-SetEdit }
     'screenshot' { Invoke-Screenshot }
     'ocr' { Invoke-OCR }

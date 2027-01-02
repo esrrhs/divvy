@@ -175,7 +175,7 @@ func resolveLoopGeminiBin() (string, error) {
 	}
 	for _, c := range candidates {
 		st, err := os.Stat(c)
-		if err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
+		if err == nil && !st.IsDir() && (runtime.GOOS == "windows" || st.Mode()&0111 != 0) {
 			return c, nil
 		}
 	}

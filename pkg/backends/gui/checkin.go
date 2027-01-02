@@ -104,19 +104,24 @@ func (d *Driver) Checkin(ctx context.Context, req backends.CheckinRequest) (res 
 	if win.Minimized {
 		_ = d.auto.Restore(ctx, win.Hwnd)
 	}
-	// The frame can appear before the web content paints (Electron splash);
-	// searching for the check-in control at that moment finds nothing. A
-	// window whose accessibility tree never fills up did not render at all
-	// (macOS hands an unrendered Electron window an empty tree), and clicking
-	// around it would only report a hollow success. Coordinate-driven apps
-	// expose no tree at all; their retry loop waits for the card instead.
-	if _, _, isXY := d.coordinateStep(); !isXY {
-		if !d.waitContent(ctx, win.Hwnd, 25*time.Second) {
-			return res, fmt.Errorf("%s 的窗口一直没有渲染出内容（读不到任何控件），未做签到", d.profile.Name)
+	if d.profile.Checkin.Visual {
+		// Self-drawn apps expose no accessibility tree; locate the entry by
+		// OCR text instead of the UIA snapshot.
+		d.applyVisualCheckin(ctx, win.Hwnd, &res)
+	} else {
+		// The frame can appear before the web content paints (Electron splash);
+		// searching for the check-in control at that moment finds nothing. A
+		// window whose accessibility tree never fills up did not render at all
+		// (macOS hands an unrendered Electron window an empty tree), and clicking
+		// around it would only report a hollow success. Coordinate-driven apps
+		// expose no tree at all; their retry loop waits for the card instead.
+		if _, _, isXY := d.coordinateStep(); !isXY {
+			if !d.waitContent(ctx, win.Hwnd, 25*time.Second) {
+				return res, fmt.Errorf("%s 的窗口一直没有渲染出内容（读不到任何控件），未做签到", d.profile.Name)
+			}
 		}
+		d.applyCheckin(ctx, win.Hwnd, &res)
 	}
-
-	d.applyCheckin(ctx, win.Hwnd, &res)
 	if restarted {
 		res.Note = "已关闭原实例，" + res.Note
 	}
@@ -263,8 +268,9 @@ func (d *Driver) waitEntry(ctx context.Context, hwnd int64, re *regexp.Regexp, t
 	return false
 }
 
-// clickAndVerify polls for the button, invokes it, then checks whether the
-// app confirmed: the button disappears, or a success message shows up.
+// clickAndVerify polls for the button, invokes it, then requires actual
+// credit-change proof: a new credit-arrival/success message or a balance
+// increase. The button disappearing alone is not enough.
 func (d *Driver) clickAndVerify(ctx context.Context, hwnd int64) (label, detail string, verified bool) {
 	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
 	if pattern == "" || hwnd == 0 {
@@ -274,9 +280,17 @@ func (d *Driver) clickAndVerify(ctx context.Context, hwnd int64) (label, detail 
 	if rerr != nil {
 		return "", "签到入口正则无效：" + rerr.Error(), false
 	}
+	beforeProof := map[string]bool{}
+	beforeBalance, hasBalance := int64(0), false
 	deadline := time.Now().Add(guiClickWaitFor(d.profile))
 	var clickErr error
 	for time.Now().Before(deadline) {
+		// Snapshot proof labels and balance right before each click so static
+		// copy present on the card is never mistaken for new credit proof.
+		if snap, err := d.auto.Dump(ctx, hwnd); err == nil {
+			beforeProof = snapshotProofLabels(snap, backends.CheckinSuccessHint)
+			beforeBalance, hasBalance = backends.ParseCheckinBalance(d.profile.Checkin.BalancePattern, snapshotAllText(snap))
+		}
 		if lc, ok := d.auto.(labelClicker); ok {
 			got, err := lc.ClickNameLabel(ctx, hwnd, pattern)
 			if err != nil {
@@ -305,23 +319,27 @@ func (d *Driver) clickAndVerify(ctx context.Context, hwnd int64) (label, detail 
 		return "", detail, false
 	}
 	verifyDeadline := time.Now().Add(guiVerifyWait)
+	entryGone := false
 	for time.Now().Before(verifyDeadline) {
-		gone, confirmed := false, ""
 		if snap, err := d.auto.Dump(ctx, hwnd); err == nil {
-			gone = !snapshotHasButton(snap, re)
-			confirmed = snapshotTextMatch(snap, backends.CheckinSuccessHint)
-		}
-		if gone {
-			return label, "已点击「" + label + "」，入口已消失", true
-		}
-		if confirmed != "" {
-			return label, "已点击「" + label + "」，出现确认：「" + backends.Summarize(confirmed, 60) + "」", true
+			entryGone = !snapshotHasButton(snap, re)
+			if hasBalance {
+				if after, ok := backends.ParseCheckinBalance(d.profile.Checkin.BalancePattern, snapshotAllText(snap)); ok && after > beforeBalance {
+					return label, fmt.Sprintf("已点击「%s」，积分余额 %d → %d", label, beforeBalance, after), true
+				}
+			}
+			if confirmed := snapshotNewProof(snap, backends.CheckinSuccessHint, beforeProof); confirmed != "" {
+				return label, "已点击「" + label + "」，出现确认：「" + backends.Summarize(confirmed, 60) + "」", true
+			}
 		}
 		if !sleepCtx(ctx, 700*time.Millisecond) {
 			break
 		}
 	}
-	return label, "已点击「" + label + "」，但未检测到确认提示", false
+	if entryGone {
+		return label, "已点击「" + label + "」，入口已消失，但未检测到积分到账证据，未确认成功", false
+	}
+	return label, "已点击「" + label + "」，但未检测到积分到账证据，未确认成功", false
 }
 
 // guiClickWaitFor honors the per-profile poll window when one is configured.
@@ -380,6 +398,37 @@ func snapshotTextMatch(snap *Snapshot, pattern string) string {
 		}
 	}
 	return ""
+}
+
+func snapshotProofLabels(snap *Snapshot, pattern string) map[string]bool {
+	out := map[string]bool{}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return out
+	}
+	for _, text := range snap.Texts {
+		if text = strings.TrimSpace(text); text != "" && re.MatchString(text) {
+			out[text] = true
+		}
+	}
+	return out
+}
+
+func snapshotNewProof(snap *Snapshot, pattern string, before map[string]bool) string {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return ""
+	}
+	for _, text := range snap.Texts {
+		if text = strings.TrimSpace(text); text != "" && re.MatchString(text) && !before[text] {
+			return text
+		}
+	}
+	return ""
+}
+
+func snapshotAllText(snap *Snapshot) string {
+	return strings.Join(snap.Texts, "\n")
 }
 
 // logInfo writes one check-in trace line; it is a no-op outside a run.

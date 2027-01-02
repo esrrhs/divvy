@@ -137,7 +137,7 @@ func TestVisualCheckinWaitsForHiddenEntry(t *testing.T) {
 	}, frames: []ocrResult{
 		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "新 年 限 时 双 重 礼"}}},
 		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "立 即 领 取", X: 200, Y: 713, W: 30, H: 12}}},
-		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "已 领 取"}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "获 得 100 积 分"}}},
 	}}
 	d, err := newDriver(visualProfile(), auto)
 	if err != nil {
@@ -172,14 +172,15 @@ func TestVisualCheckinAlreadyDone(t *testing.T) {
 	}
 }
 
-// The entry vanishing after the press is the second proof signal, as in the
-// CDP flow: a toast can be gone before the next two-second read.
-func TestVisualCheckinEntryGoneCountsAsConfirmed(t *testing.T) {
+// WorkBuddy's bubble can swap the reward card for a promo card without any
+// claim being sent. The entry disappearing is therefore not credit evidence:
+// the run must report unverified instead of a false success.
+func TestVisualCheckinEntryGoneWithoutCreditProofIsNotConfirmed(t *testing.T) {
 	auto := &fakeVisualAuto{fakeAuto: &fakeAuto{
 		wins: []Window{{Hwnd: 7, Title: "WorkBuddy", Process: "WorkBuddy-app", Width: 1200, Height: 800, Visible: true}},
 	}, frames: []ocrResult{
 		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "立 即 领 取", X: 200, Y: 713, W: 30, H: 12}}},
-		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "Buddy 加 油 站"}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "邀 请 好 友 赚 积 分"}}},
 	}}
 	d, err := newDriver(visualProfile(), auto)
 	if err != nil {
@@ -187,8 +188,33 @@ func TestVisualCheckinEntryGoneCountsAsConfirmed(t *testing.T) {
 	}
 	var res backends.CheckinResult
 	d.applyVisualCheckin(context.Background(), 7, &res)
-	if !res.Verified || !strings.Contains(res.Detail, "入口已消失") {
-		t.Fatalf("verified=%v detail=%q", res.Verified, res.Detail)
+	if res.Verified || !res.Clicked {
+		t.Fatalf("verified=%v clicked=%v detail=%q", res.Verified, res.Clicked, res.Detail)
+	}
+	if !strings.Contains(res.Detail, "未检测到积分到账") || !strings.Contains(res.Detail, "入口已消失") {
+		t.Fatalf("detail should explain the missing credit proof: %q", res.Detail)
+	}
+}
+
+// Explicit credit arrival copy is what turns a click into a verified check-in.
+func TestVisualCheckinVerifiedByCreditArrival(t *testing.T) {
+	auto := &fakeVisualAuto{fakeAuto: &fakeAuto{
+		wins: []Window{{Hwnd: 7, Title: "WorkBuddy", Process: "WorkBuddy-app", Width: 1200, Height: 800, Visible: true}},
+	}, frames: []ocrResult{
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "立 即 领 取", X: 200, Y: 713, W: 30, H: 12}}},
+		{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "今 日 礼 包 已 到 账"}}},
+	}}
+	d, err := newDriver(visualProfile(), auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res backends.CheckinResult
+	d.applyVisualCheckin(context.Background(), 7, &res)
+	if !res.Verified || !res.Clicked {
+		t.Fatalf("verified=%v clicked=%v detail=%q", res.Verified, res.Clicked, res.Detail)
+	}
+	if !strings.Contains(res.Detail, "出现确认：「今日礼包已到账」") {
+		t.Fatalf("detail = %q", res.Detail)
 	}
 }
 
@@ -208,7 +234,7 @@ func TestVisualCheckinUnverifiedWhenEntryStays(t *testing.T) {
 	go func() { time.Sleep(150 * time.Millisecond); cancel() }()
 	var res backends.CheckinResult
 	d.applyVisualCheckin(ctx, 7, &res)
-	if res.Verified || !res.Clicked || !strings.Contains(res.Detail, "未检测到确认提示") {
+	if res.Verified || !res.Clicked || !strings.Contains(res.Detail, "未检测到积分到账") {
 		t.Fatalf("verified=%v clicked=%v detail=%q", res.Verified, res.Clicked, res.Detail)
 	}
 	if len(auto.xy) != visualMaxClicks {
@@ -249,5 +275,76 @@ func TestVisualCheckinUnsupportedPlatform(t *testing.T) {
 	d.applyVisualCheckin(context.Background(), 7, &res)
 	if res.Detail != ErrVisualUnsupported.Error() || res.Note != res.Detail || res.Clicked {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+// fakeDoubaoAuto models 豆包工作's self-drawn window: the daily card only
+// appears after a pointer gesture, and its button is located by OCR text.
+type fakeDoubaoAuto struct {
+	*fakeAuto
+	poked   bool
+	clicked bool
+	clicks  [][2]float64
+}
+
+func (f *fakeDoubaoAuto) OCR(context.Context, int64) (ocrResult, error) {
+	if !f.poked {
+		return ocrResult{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "签 到 领 300 额 度"}}}, nil
+	}
+	if !f.clicked {
+		return ocrResult{Width: 1200, Height: 800, Lines: []OCRLine{
+			{Text: "签 到 领 300 额 度"},
+			{Text: "立 即 签 到", X: 400, Y: 700, W: 80, H: 24},
+		}}, nil
+	}
+	return ocrResult{Width: 1200, Height: 800, Lines: []OCRLine{{Text: "获 得 300 额 度"}}}, nil
+}
+
+func (f *fakeDoubaoAuto) Poke(context.Context, int64, float64, float64) (bool, error) {
+	f.poked = true
+	return true, nil
+}
+
+func (f *fakeDoubaoAuto) ClickXY(_ context.Context, _ int64, fromLeft, fromBottom float64) (bool, error) {
+	f.clicks = append(f.clicks, [2]float64{fromLeft, fromBottom})
+	f.clicked = true
+	return true, nil
+}
+
+func doubaoVisualProfile() backends.Profile {
+	return backends.Profile{
+		Name:         "doubao",
+		Kind:         "gui",
+		WindowTitle:  `(?i)(豆包|doubao)`,
+		ProcessNames: []string{"DoubaoWork"},
+		Checkin: backends.CheckinProfile{
+			Enabled:     true,
+			Visual:      true,
+			Pattern:     `^(立即签到|签到|领取|立即领取|打卡)$`,
+			Done:        `(今日已签到|已签到|今日已领取|已领取|明天再来|明日再来|今日已领)`,
+			WaitSeconds: 5,
+			HoldSeconds: 1,
+		},
+	}.Normalize()
+}
+
+func TestDoubaoVisualCheckinLocatesLabelByOCR(t *testing.T) {
+	auto := &fakeDoubaoAuto{fakeAuto: &fakeAuto{
+		wins: []Window{{Hwnd: 7, Title: "豆包工作", Process: "DoubaoWork", Width: 1200, Height: 800, Visible: true}},
+	}}
+	d, err := newDriver(doubaoVisualProfile(), auto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res backends.CheckinResult
+	d.applyVisualCheckin(context.Background(), 7, &res)
+	if !auto.poked || !auto.clicked {
+		t.Fatalf("poked=%v clicked=%v detail=%q", auto.poked, auto.clicked, res.Detail)
+	}
+	if len(auto.clicks) != 1 || auto.clicks[0] != [2]float64{440, 88} {
+		t.Fatalf("clicks = %v, want the center of the recognized 立即签到 label at 440,88", auto.clicks)
+	}
+	if !res.Clicked || res.ClickedLabel != "立即签到" || !res.Verified {
+		t.Fatalf("result = clicked=%v label=%q verified=%v detail=%q", res.Clicked, res.ClickedLabel, res.Verified, res.Detail)
 	}
 }

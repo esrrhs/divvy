@@ -301,6 +301,10 @@ func DefaultProfiles() []Profile {
 				// app reopens on whichever card was last shown, so the reward
 				// is regularly not the card on screen.
 				Carousel: true,
+				// A promo card replacing the reward card is not a claim. Only
+				// explicit credit copy (领取成功/今日礼包已到账/获得 N Credits)
+				// may mark today's WorkBuddy check-in as verified; the shared
+				// driver rule enforces that for every app.
 			},
 		},
 		{
@@ -439,12 +443,13 @@ func DefaultProfiles() []Profile {
 			// only run while no entry is visible, so an already open popover
 			// is never toggled shut.
 			Checkin: CheckinProfile{
-				Enabled:     true,
-				Steps:       []string{`css=[data-testid="sidebar-user-menu-trigger"]`, `^每日签到$`},
-				Pattern:     `^(签到得\s*\d[\d,，]*|立即签到|签到|领取|立即领取|打卡)$`,
-				Done:        `(今日已签到|已签到|明天再来)`,
-				WaitSeconds: 30,
-				HoldSeconds: 6,
+				Enabled:        true,
+				Steps:          []string{`css=[data-testid="sidebar-user-menu-trigger"]`, `^每日签到$`},
+				Pattern:        `^(签到得\s*\d[\d,，]*|立即签到|签到|领取|立即领取|打卡)$`,
+				Done:           `(今日已签到|已签到|明天再来)`,
+				BalancePattern: `积分\s*\d+\s*[+＋]\s*([\d,，]+)`,
+				WaitSeconds:    30,
+				HoldSeconds:    6,
 			},
 		},
 		{
@@ -463,11 +468,13 @@ func DefaultProfiles() []Profile {
 			// 豆包工作的输入区是自绘的，UIA 里没有 Edit 控件，只能按坐标点击后粘贴。
 			Input: InputProfile{Strategy: "auto", ClickX: 0.62, ClickY: 0.88},
 			// 签到卡片固定在窗口左下角（「签到领 N 额度」+ 白底「立即签到」按钮），
-			// 自绘界面不暴露辅助功能控件，按距左/距底偏移点击，靠点击前后截图里
-			// 按钮的出现/消失确认。
+			// 自绘界面不暴露辅助功能控件，改由 OCR 读出「立即签到」等文案并点击
+			// 识别到的文字框中心，不再依赖固定坐标。
 			Checkin: CheckinProfile{
 				Enabled:     true,
-				Steps:       []string{"xy=226,102"},
+				Visual:      true,
+				Pattern:     `^(立即签到|签到|领取|立即领取|打卡)$`,
+				Done:        `(今日已签到|已签到|今日已领取|已领取|明天再来|明日再来|今日已领)`,
 				WaitSeconds: 60,
 				HoldSeconds: 6,
 			},
@@ -617,13 +624,16 @@ func mergeProfile(base, over Profile) Profile {
 	}
 	// A check-in override is written field by field: adding only steps (or
 	// only a pattern) must not drop the rest of the shipped flow.
-	if ck := over.Checkin.FoldAliases(); ck.Enabled || ck.Carousel || strings.TrimSpace(ck.Pattern) != "" ||
+	if ck := over.Checkin.FoldAliases(); ck.Enabled || ck.Carousel || ck.Visual || strings.TrimSpace(ck.Pattern) != "" ||
 		ck.HoldSeconds > 0 || ck.WaitSeconds > 0 || len(ck.Steps) > 0 || strings.TrimSpace(ck.Done) != "" {
 		if !ck.Enabled {
 			ck.Enabled = merged.Checkin.Enabled
 		}
 		if !ck.Carousel {
 			ck.Carousel = merged.Checkin.Carousel
+		}
+		if !ck.Visual {
+			ck.Visual = merged.Checkin.Visual
 		}
 		if strings.TrimSpace(ck.Pattern) == "" {
 			ck.Pattern = merged.Checkin.Pattern

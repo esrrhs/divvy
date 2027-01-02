@@ -1,6 +1,5 @@
-// divvy is a single-binary agent proxy: it owns the upper conversation and
-// drives other agent apps (Qoder, WorkBuddy, Trae, …) through their own
-// windows. It never reverse-proxies their APIs.
+// divvy is a single-binary desktop-agent toolbox: one-click daily check-in
+// for the configured agent apps and Loop Gemini for driving Gemini.app.
 package main
 
 import (
@@ -41,7 +40,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("divvy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, `divvy — 上层会话代理，底层由其它 Agent 应用执行
+		fmt.Fprint(os.Stderr, `divvy — 桌面 Agent 辅助工具（一键签到 / Loop Gemini）
 
 用法:
   divvy [flags]
@@ -51,16 +50,13 @@ func run(args []string) error {
 `)
 		fs.PrintDefaults()
 	}
-	workdir := fs.String("workdir", "", "默认项目目录（默认当前目录）")
-	datadir := fs.String("datadir", defaultDataDir(), "对话存储目录")
+	datadir := fs.String("datadir", defaultDataDir(), "数据存储目录")
 	port := fs.Int("port", 0, "监听端口（0 = 自动选择）")
 	noOpen := fs.Bool("no-open", false, "只跑本地服务/API，不创建任何窗口")
 	web := fs.Bool("web", false, "用系统默认浏览器打开 UI（不创建桌面窗口）")
 	webviewDebug := fs.Bool("webview-debug", false, "打开 WebView2 调试工具（开发用）")
 	uiToken := fs.String("token", "", "固定 UI 访问 token（脚本/自动化用；默认每次随机生成）")
 	logLevel := fs.String("log-level", "info", "日志级别：debug / info / warn / error")
-	backend := fs.String("backend", "", "新对话的默认执行者（auto / qoder / workbuddy / trae / dumate / minimax / backends.json 里的名字）")
-	fallback := fs.String("backend-fallback", "", "额度用尽时按顺序切换的执行者，逗号分隔")
 	config := fs.String("backends-config", "", "覆盖内置应用描述的 JSON 路径（默认 <datadir>/backends.json）")
 	showVersion := fs.Bool("version", false, "打印版本并退出")
 	if err := fs.Parse(args); err != nil {
@@ -71,19 +67,7 @@ func run(args []string) error {
 		return nil
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("不再接受目标参数：启动后在窗口里对话；用法见 -h")
-	}
-
-	wd := strings.TrimSpace(*workdir)
-	if wd == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		wd = cwd
-	}
-	if abs, err := filepath.Abs(wd); err == nil {
-		wd = abs
+		return fmt.Errorf("不接受目标参数；用法见 -h")
 	}
 
 	desktopMode := !*noOpen && !*web && runtime.GOOS == "windows"
@@ -134,18 +118,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if def := strings.ToLower(strings.TrimSpace(*backend)); def != "" && !strings.EqualFold(def, "auto") && !reg.Has(def) {
-		return fmt.Errorf("未知的 -backend %q（可用: %s 或 auto）", *backend, strings.Join(reg.Names(), ", "))
-	}
-	for _, name := range splitList(*fallback) {
-		if !reg.Has(name) {
-			return fmt.Errorf("未知的 -backend-fallback %q（可用: %s）", name, strings.Join(reg.Names(), ", "))
-		}
-	}
 
 	opts := []server.Option{
-		server.WithWorkdir(wd),
-		server.WithAgents(reg, *backend, splitList(*fallback)),
+		server.WithAgents(reg),
 		server.WithLogger(logger),
 	}
 	if t := strings.TrimSpace(*uiToken); t != "" {
@@ -167,13 +142,8 @@ func run(args []string) error {
 	} else {
 		fmt.Fprintf(out, "  URL     %s\n", accessURL)
 	}
-	fmt.Fprintf(out, "  workdir %s\n", wd)
 	fmt.Fprintf(out, "  data    %s\n", *datadir)
-	def := strings.TrimSpace(*backend)
-	if def == "" {
-		def = "(在界面里选择)"
-	}
-	fmt.Fprintf(out, "  agents  %s  default=%s\n", strings.Join(reg.Names(), ", "), def)
+	fmt.Fprintf(out, "  agents  %s\n", strings.Join(reg.Names(), ", "))
 	fmt.Fprintln(out, "────────────────────────────────────────────────────────")
 
 	mode := "desktop"
@@ -183,8 +153,8 @@ func run(args []string) error {
 		mode = "browser"
 	}
 	logger.Info("divvy started",
-		"version", version, "mode", mode, "workdir", wd, "datadir", *datadir,
-		"addr", srv.Addr(), "backend", def, "agent_count", len(reg.Names()))
+		"version", version, "mode", mode, "datadir", *datadir,
+		"addr", srv.Addr(), "agent_count", len(reg.Names()))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -252,18 +222,6 @@ func buildRegistry(dataDir, configPath string) (*backends.Registry, error) {
 	reg.RegisterFactory("gui", gui.New)
 	reg.RegisterFactory("cdp", cdp.New)
 	return reg, nil
-}
-
-func splitList(raw string) []string {
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.ToLower(strings.TrimSpace(p))
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func defaultDataDir() string {

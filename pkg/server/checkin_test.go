@@ -45,7 +45,7 @@ func TestCheckinRunsInRequestedOrder(t *testing.T) {
 		"alpha": backends.NewScripted("alpha"),
 		"beta":  backends.NewScripted("beta"),
 	}
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	status, job := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
 		"backends": []string{"beta", "alpha"},
@@ -76,42 +76,6 @@ func TestCheckinRunsInRequestedOrder(t *testing.T) {
 	}
 }
 
-func TestCheckinSkipsBusyBackend(t *testing.T) {
-	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	s, ts := backendServer(t, drivers, "alpha")
-
-	s.mu.Lock()
-	s.backendBusy["alpha"] = "conv-1"
-	s.mu.Unlock()
-
-	status, _ := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
-		"backends": []string{"alpha"},
-	})
-	if status != http.StatusAccepted {
-		t.Fatalf("start status=%d", status)
-	}
-	done := waitCheckinDone(t, ts, 2*time.Second)
-	items, _ := done["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("items=%v", done)
-	}
-	item, _ := items[0].(map[string]any)
-	if item["status"] != checkinSkipped {
-		t.Fatalf("busy backend should be skipped: %v", item)
-	}
-	if len(drivers["alpha"].Checkins()) != 0 {
-		t.Fatal("busy backend must not be driven by the check-in")
-	}
-
-	// The occupancy slot must be released after the job.
-	s.mu.Lock()
-	owner := s.backendBusy["alpha"]
-	s.mu.Unlock()
-	if owner != "conv-1" {
-		t.Fatalf("check-in must not clear a conversation lock, got %q", owner)
-	}
-}
-
 func TestCheckinRejectsUnknownOrUnsupported(t *testing.T) {
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
 	// Register a driver without the optional check-in capability.
@@ -127,7 +91,7 @@ func TestCheckinRejectsUnknownOrUnsupported(t *testing.T) {
 			return &plainDriver{name: p.Name}, nil
 		},
 	})
-	_, ts := newTestServer(t, WithToken("test-token"), WithAgents(reg, "alpha", nil))
+	_, ts := newTestServer(t, WithToken("test-token"), WithAgents(reg))
 
 	status, resp := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
 		"backends": []string{"nope"},
@@ -145,7 +109,7 @@ func TestCheckinRejectsUnknownOrUnsupported(t *testing.T) {
 
 func TestCheckinRejectsConcurrentJob(t *testing.T) {
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	s, ts := backendServer(t, drivers, "alpha")
+	s, ts := backendServer(t, drivers)
 	s.checkinMu.Lock()
 	s.checkinJob = newCheckinJob([]string{"alpha"}, true)
 	s.checkinMu.Unlock()
@@ -161,7 +125,7 @@ func TestCheckinRejectsConcurrentJob(t *testing.T) {
 
 func TestBackendsExposeCheckinCapability(t *testing.T) {
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 	status, resp := apiDo(t, http.MethodGet, apiBase(ts)+"/backends?token=test-token", nil)
 	if status != http.StatusOK {
 		t.Fatalf("backends status=%d", status)
@@ -178,7 +142,7 @@ func TestBackendsExposeCheckinCapability(t *testing.T) {
 
 func TestCheckinCloseRunningFlag(t *testing.T) {
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	s, ts := backendServer(t, drivers, "alpha")
+	s, ts := backendServer(t, drivers)
 
 	// Omitting the flag defaults to "close and relaunch running apps".
 	status, _ := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
@@ -222,10 +186,10 @@ func TestCheckinStoresEvidenceScreenshot(t *testing.T) {
 		Clicked:      true,
 		ClickedLabel: "立即领取",
 		Verified:     true,
-		Detail:       "已点击「立即领取」，入口已消失",
+		Detail:       "已点击「立即领取」，出现确认：「领取成功」",
 		Evidence:     []byte("\x89PNG\r\n\x1a\nevidence"),
 	})
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	status, _ := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
 		"backends": []string{"alpha"},
@@ -292,7 +256,7 @@ func TestCheckinWithoutClickIsWarn(t *testing.T) {
 		Launched: true,
 		Detail:   "未找到签到入口；页面上相近的控件：签到有礼",
 	})
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	status, _ := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
 		"backends": []string{"alpha"},
@@ -347,7 +311,7 @@ func TestCheckinStatusForAlreadyRunning(t *testing.T) {
 	for _, tc := range cases {
 		drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
 		drivers["alpha"].SetCheckin(nil, tc.res)
-		_, ts := backendServer(t, drivers, "alpha")
+		_, ts := backendServer(t, drivers)
 		if status, _ := apiDo(t, http.MethodPost, apiBase(ts)+"/checkin?token=test-token", map[string]any{
 			"backends": []string{"alpha"},
 		}); status != http.StatusAccepted {
@@ -385,7 +349,7 @@ func TestCheckinSkipsRepeatedRunSameDay(t *testing.T) {
 	drivers["alpha"].SetCheckin(nil, backends.CheckinResult{
 		Launched: true, Clicked: true, ClickedLabel: "立即领取", Verified: true,
 	})
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	first := startCheckinItem(t, ts, map[string]any{"backends": []string{"alpha"}})
 	if first["status"] != checkinOK {
@@ -410,7 +374,7 @@ func TestCheckinRetriesSameDayWhenUnverified(t *testing.T) {
 	drivers["alpha"].SetCheckin(nil, backends.CheckinResult{
 		Launched: true, Clicked: true, ClickedLabel: "立即领取", Verified: false,
 	})
-	_, ts := backendServer(t, drivers, "alpha")
+	_, ts := backendServer(t, drivers)
 
 	if item := startCheckinItem(t, ts, map[string]any{"backends": []string{"alpha"}}); item["status"] != checkinWarn {
 		t.Fatalf("unverified click should warn: %v", item)
@@ -426,7 +390,7 @@ func TestCheckinRetriesSameDayWhenUnverified(t *testing.T) {
 // The record is per day: yesterday's claim must not silence today's run.
 func TestCheckinClaimResetsNextDay(t *testing.T) {
 	drivers := map[string]*backends.Scripted{"alpha": backends.NewScripted("alpha")}
-	s, ts := backendServer(t, drivers, "alpha")
+	s, ts := backendServer(t, drivers)
 
 	path, err := s.claimPath("alpha")
 	if err != nil {

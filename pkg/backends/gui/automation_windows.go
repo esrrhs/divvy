@@ -276,6 +276,31 @@ func (a *psAutomation) ClickXY(ctx context.Context, hwnd int64, fromLeft, fromBo
 	return true, nil
 }
 
+// Poke posts a background mouse click to the window at a point given as
+// offsets from its left and bottom edges. It does not need foreground focus
+// and is used to make apps that defer their daily bubble until a user gesture
+// (豆包工作) reveal the check-in card.
+func (a *psAutomation) Poke(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error) {
+	out, err := a.run(ctx, "poke",
+		"-Hwnd", strconv.FormatInt(hwnd, 10),
+		"-FromLeft", strconv.FormatFloat(fromLeft, 'f', -1, 64),
+		"-FromBottom", strconv.FormatFloat(fromBottom, 'f', -1, 64))
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("parse poke result: %v (%s)", err, backends.Summarize(string(out), 200))
+	}
+	if !res.OK {
+		return false, fmt.Errorf("poke: %s", res.Reason)
+	}
+	return true, nil
+}
+
 // Screenshot captures the window as PNG through PrintWindow with
 // PW_RENDERFULLCONTENT, which works for the Chromium surfaces the GUI driver
 // targets even when another window is in front.

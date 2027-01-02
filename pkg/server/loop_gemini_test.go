@@ -16,7 +16,7 @@ import (
 func newLoopTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	alpha := backends.NewScripted("alpha")
-	s, err := New(t.TempDir(), WithToken("test-token"), WithAgents(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha}), "auto", nil))
+	s, err := New(t.TempDir(), WithToken("test-token"), WithAgents(scriptedRegistry(map[string]*backends.Scripted{"alpha": alpha})))
 	if err != nil {
 		t.Fatal(err)
 	}

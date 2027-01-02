@@ -6,6 +6,8 @@
 package backends
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -216,6 +218,11 @@ type CheckinProfile struct {
 	// Done matches copy that means today's reward was already claimed, so a
 	// second run reports 今日已签到 instead of "entry not found".
 	Done string `json:"done,omitempty"`
+	// BalancePattern extracts the current credit balance from visible page or
+	// window text; the first capture group must be the number. When set, the
+	// drivers compare the balance before and after the click and require an
+	// increase as actual credit-change proof.
+	BalancePattern string `json:"balance_pattern,omitempty"`
 	// WaitSeconds is how long the entry is polled for after the app opens.
 	// Zero means the driver default (20s). Slow-starting apps that mount
 	// their daily bubble late can raise it.
@@ -228,6 +235,10 @@ type CheckinProfile struct {
 	// so a card that is not the entry is not a missing entry: the indicator
 	// dots are pressed until the reward card comes up.
 	Carousel bool `json:"carousel,omitempty"`
+	// Visual makes the GUI driver locate the check-in entry by reading the
+	// window with OCR and matching Pattern, instead of the accessibility tree.
+	// Use it for self-drawn apps (豆包工作) that expose no UIA controls.
+	Visual bool `json:"visual,omitempty"`
 	// ClickWaitSeconds is the alias of WaitSeconds used by the profile format
 	// documented upstream: some apps deliver their reward bubble a minute or
 	// more after launch. FoldAliases keeps the two in sync.
@@ -265,10 +276,38 @@ func CanCheckin(p Profile) bool {
 	return p.Checkin.Enabled
 }
 
-// CheckinSuccessHint matches confirmation copy a check-in app shows after the// click (toast, banner, updated counter). It is the shared proof signal for
-// both drivers: a check-in is only reported as verified when this matches or
-// the clicked control disappears.
-const CheckinSuccessHint = `(签到成功|领取成功|签到领|已签到|已领取|已打卡|今日已领|明天再来|明日再来|积分\s*[+＋]\s*\d+|签到\s*\+\s*\d+)`
+// CheckinSuccessHint matches explicit credit-arrival evidence a check-in app
+// shows after the click: a success/arrival toast or a numeric credit delta.
+// Bare claimed-state chips (已签到, 已领取, 明天再来) and a disappearing entry
+// are NOT proof of an actual credit change, so every driver requires either a
+// new match of this pattern or a balance increase from BalancePattern.
+const CheckinSuccessHint = `(签到成功|领取成功|已到账|已入账|已发放|获得\s*\d[\d,，]*(?:\.\d+)?\s*(?:[Cc]redits?|积分|额度)|(?:积分|额度|[Cc]redits?)\s*[+＋]\s*\d[\d,，]*(?:\.\d+)?|签到\s*[+＋]\s*\d[\d,，]*(?:\.\d+)?|\+\s*\d[\d,，]*(?:\.\d+)?\s*(?:✓|✔|[Cc]redits?|积分|额度))`
+
+// ParseCheckinBalance extracts a numeric balance from text using the profile's
+// BalancePattern (first capture group). Grouping commas and spaces are ignored.
+func ParseCheckinBalance(pattern, text string) (int64, bool) {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" || text == "" {
+		return 0, false
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return 0, false
+	}
+	m := re.FindStringSubmatch(text)
+	if len(m) < 2 {
+		return 0, false
+	}
+	raw := strings.NewReplacer(",", "", "，", "", " ", "", "\u00a0", "").Replace(m[1])
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
 
 // CheckinPendingHint matches the in-flight state an app shows while the claim
 // is still being submitted ("领取中…"). While that copy is on screen the entry

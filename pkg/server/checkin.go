@@ -29,11 +29,6 @@ const (
 	checkinFailed = "failed"
 )
 
-// checkinBusyOwner marks a backend as occupied by the check-in flow so a
-// conversation cannot drive the same app window while it is being opened or
-// closed.
-const checkinBusyOwner = "divvy 一键签到"
-
 const (
 	checkinWaitTimeout = 60 * time.Second
 	checkinHoldTimeout = 0 // 0 = profile default
@@ -278,8 +273,7 @@ func (s *Server) runCheckin(job *checkinJob) {
 	s.logger.Info("checkin done", "job", job.id)
 }
 
-// checkinOne runs one app while holding the backend occupancy slot, so a
-// conversation cannot be delivered to the app being opened or closed.
+// checkinOne runs one app: launch, let it check in, close again.
 func (s *Server) checkinOne(job *checkinJob, name string) checkinOutcome {
 	// A reward divvy already claimed today is not claimed again. Relaunching
 	// the app only to find no entry is what made a correct run look like a
@@ -292,20 +286,6 @@ func (s *Server) checkinOne(job *checkinJob, name string) checkinOutcome {
 			detail:  "上次确认领取：" + at.Format("2006-01-02 15:04"),
 		}
 	}
-	s.mu.Lock()
-	if owner := s.backendBusy[name]; owner != "" {
-		s.mu.Unlock()
-		return checkinOutcome{status: checkinSkipped, message: "正在执行对话，跳过"}
-	}
-	s.backendBusy[name] = checkinBusyOwner
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if s.backendBusy[name] == checkinBusyOwner {
-			delete(s.backendBusy, name)
-		}
-		s.mu.Unlock()
-	}()
 
 	ex, err := s.agents.Executor(name)
 	if err != nil {

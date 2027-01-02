@@ -96,7 +96,7 @@ func (s *Scripted) Checkin(_ context.Context, req CheckinRequest) (CheckinResult
 		res.Clicked = true
 		res.ClickedLabel = "签到"
 		res.Verified = true
-		res.Detail = "已点击「签到」，入口已消失"
+		res.Detail = "已点击「签到」，出现确认：「签到成功，积分 +100」"
 		res.Note = "scripted checkin"
 	}
 	return res, nil

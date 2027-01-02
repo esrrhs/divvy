@@ -178,6 +178,8 @@ func (f *fakePage) Dots(context.Context) ([]carouselDot, error) {
 	return append([]carouselDot(nil), f.dots...), nil
 }
 
+func (f *fakePage) DismissOverlay(context.Context) (string, error) { return "", nil }
+
 func (f *fakePage) Screenshot(context.Context) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

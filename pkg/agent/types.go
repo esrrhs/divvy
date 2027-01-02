@@ -116,7 +116,7 @@ type CheckinResult struct {
 	// Verified reports that the app confirmed the check-in after the click:
 	// the control disappeared or a success message showed up.
 	Verified bool
-	// Detail is one line of proof ("已点击「立即领取」，入口已消失"). It is
+	// Detail is one line of proof ("已点击「立即领取」，出现确认：「领取成功」"). It is
 	// shown next to the screenshot so a success can be checked at a glance.
 	Detail string
 	// Evidence is a PNG screenshot of the app taken after the click attempt.

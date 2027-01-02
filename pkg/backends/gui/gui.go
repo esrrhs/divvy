@@ -134,6 +134,13 @@ type xyClicker interface {
 	ClickXY(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error)
 }
 
+// windowPoker is the optional part of automation that posts a background click
+// to the window without changing focus, used to wake apps whose check-in card
+// only mounts after a pointer gesture.
+type windowPoker interface {
+	Poke(ctx context.Context, hwnd int64, fromLeft, fromBottom float64) (bool, error)
+}
+
 // Driver implements backends.Driver for one GUI app.
 type Driver struct {
 	profile backends.Profile
@@ -238,24 +245,35 @@ func (d *Driver) findWindow(ctx context.Context) (Window, bool) {
 	}
 	best := Window{}
 	bestScore := -1
+	requireProcess := len(d.profile.ProcessNames) > 0
 	for _, w := range wins {
 		if w.Hwnd == 0 {
 			continue
 		}
-		score := 0
-		matched := false
-		if d.titleRe != nil && d.titleRe.MatchString(w.Title) {
-			score += 100
-			matched = true
-		}
+		processMatch := false
 		for _, name := range d.profile.ProcessNames {
-			if strings.EqualFold(strings.TrimSpace(name), w.Process) {
-				score += 50
-				matched = true
+			if sameProcessName(name, w.Process) {
+				processMatch = true
+				break
 			}
 		}
-		if !matched {
+		// A title alone is not an identity: Trae names its window after the
+		// conversation, so a chat titled "修复豆包签到" matched 豆包工作's
+		// 豆包 regex and was mistaken for the Doubao window. When the profile
+		// names the app's process, only that process may own the window.
+		if requireProcess && !processMatch {
 			continue
+		}
+		titleMatch := d.titleRe != nil && d.titleRe.MatchString(w.Title)
+		if !processMatch && !titleMatch {
+			continue
+		}
+		score := 0
+		if processMatch {
+			score += 100
+		}
+		if titleMatch {
+			score += 50
 		}
 		// Bias towards the biggest window: the chat surface is normally the
 		// main window, not a small settings dialog.
@@ -265,6 +283,18 @@ func (d *Driver) findWindow(ctx context.Context) (Window, bool) {
 		}
 	}
 	return best, bestScore >= 0
+}
+
+// sameProcessName compares image names ignoring case and a trailing .exe, so
+// a profile listing "DoubaoWork.exe" still matches the "DoubaoWork" process
+// name reported by the window enumerator.
+func sameProcessName(configured, actual string) bool {
+	trim := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.TrimSuffix(strings.ToLower(s), ".exe")
+		return s
+	}
+	return trim(configured) != "" && trim(configured) == trim(actual)
 }
 
 // launch starts the first configured executable that exists. It returns

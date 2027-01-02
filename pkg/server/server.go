@@ -1,6 +1,5 @@
-// Package server hosts the loopback HTTP API and the embedded UI for the
-// divvy agent proxy. It has no in-house LLM loop: conversations are always
-// executed by an external agent app through the virtual pkg/agent layer.
+// Package server hosts the loopback HTTP API and the embedded UI for divvy's
+// auxiliary desktop-agent tools: one-click check-in and Loop Gemini.
 package server
 
 import (
@@ -27,23 +26,13 @@ import (
 // Server is the loopback HTTP surface for one divvy process.
 type Server struct {
 	dataDir string
-	workdir string
 	token   string
 	static  fs.FS
 
 	logger *slog.Logger
 	addr   string
 
-	agents           agent.Supervisor
-	defaultBackend   string
-	defaultFallbacks []string
-
-	mu           sync.Mutex
-	runs         map[string]*backendRun
-	workdirLocks map[string]string // canonical workdir -> conversation id
-	backendBusy  map[string]string // executor name -> running conversation id
-	backendLast  map[string]string // executor name -> last conversation that used it
-	settings     Settings
+	agents agent.Supervisor
 
 	checkinMu  sync.Mutex
 	checkinJob *checkinJob
@@ -80,24 +69,18 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-// WithWorkdir sets the default directory shown by the folder picker.
-func WithWorkdir(dir string) Option {
-	return func(s *Server) { s.workdir = dir }
-}
-
-// WithAgents installs the virtual agent supervisor plus defaults for new
-// conversations. The server never sees concrete app profiles or drivers.
-func WithAgents(sup agent.Supervisor, defaultBackend string, fallback []string) Option {
+// WithAgents installs the virtual agent supervisor used by the one-click
+// check-in. The server never sees concrete app profiles or drivers.
+func WithAgents(sup agent.Supervisor) Option {
 	return func(s *Server) {
 		if sup != nil {
 			s.agents = sup
 		}
-		s.defaultBackend = strings.ToLower(strings.TrimSpace(defaultBackend))
-		s.defaultFallbacks = append([]string(nil), fallback...)
 	}
 }
 
-// New creates a server. dataDir is the conversation storage root.
+// New creates a server. dataDir is the storage root for check-in evidence,
+// claim records and Loop Gemini job logs.
 func New(dataDir string, opts ...Option) (*Server, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, fmt.Errorf("server requires a data directory")
@@ -107,22 +90,15 @@ func New(dataDir string, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		dataDir:      dataDir,
-		workdir:      ".",
-		token:        token,
-		static:       defaultStaticFS(),
-		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		agents:       agent.EmptySupervisor{},
-		runs:         map[string]*backendRun{},
-		workdirLocks: map[string]string{},
-		backendBusy:  map[string]string{},
-		backendLast:  map[string]string{},
-		settings:     defaultSettings(),
+		dataDir: dataDir,
+		token:   token,
+		static:  defaultStaticFS(),
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		agents:  agent.EmptySupervisor{},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.settings = loadSettings(dataDir)
 	return s, nil
 }
 
@@ -148,19 +124,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/backends", s.handleListBackends)
-	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
-	mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
-	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
-	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
-	mux.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
-	mux.HandleFunc("PATCH /api/conversations/{id}", s.handleRenameConversation)
-	mux.HandleFunc("GET /api/conversations/{id}/export", s.handleExportConversation)
-	mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
-	mux.HandleFunc("POST /api/conversations/{id}/messages", s.handlePostMessage)
-	mux.HandleFunc("POST /api/conversations/{id}/backend", s.handleSetConversationBackend)
-	mux.HandleFunc("POST /api/conversations/{id}/abort", s.handleAbortConversation)
-	mux.HandleFunc("GET /api/browse", s.handleBrowse)
-	mux.HandleFunc("POST /api/directories", s.handleEnsureDirectory)
 	mux.HandleFunc("POST /api/checkin", s.handleStartCheckin)
 	mux.HandleFunc("GET /api/checkin", s.handleGetCheckin)
 	mux.HandleFunc("GET /api/checkin/evidence/{name}", s.handleCheckinEvidence)
@@ -168,6 +131,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/loop-gemini", s.handleStartLoopGemini)
 	mux.HandleFunc("DELETE /api/loop-gemini", s.handleStopLoopGemini)
 	mux.HandleFunc("POST /api/accessibility-settings", s.handleOpenAccessibilitySettings)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	})
 	mux.HandleFunc("/", s.handleStatic)
 	return s.hostGuard(s.tokenGuard(s.logRequests(s.recoverPanics(mux))))
 }

@@ -31,8 +31,9 @@ const (
 	// half a minute after the page appears (a 登录 placeholder shows first),
 	// so a short budget abandons the whole entrance chain.
 	checkinStepRetry = 45 * time.Second
-	// checkinSuccessHint matches confirmation copy/toasts. A match is the
-	// proof attached to the result; the button disappearing also counts.
+	// checkinSuccessHint matches explicit credit-arrival copy/toasts. A new
+	// match (or a balance increase) is the proof attached to the result; the
+	// button disappearing alone does not count.
 	checkinSuccessHint = backends.CheckinSuccessHint
 	// checkinNearHint finds controls the app does show when the exact
 	// check-in entry is missing, so the failure explains itself.
@@ -205,7 +206,8 @@ func (d *Driver) applyCheckin(ctx context.Context, pg page, res *backends.Checki
 		res.Note = res.Detail
 		return
 	}
-	stepNote := d.openCheckinPanel(ctx, pg, pattern)
+	stepNote := d.dismissBlocker(ctx, pg)
+	stepNote = joinNote(stepNote, d.openCheckinPanel(ctx, pg, pattern))
 	if d.profile.Checkin.Carousel && !d.entryVisible(ctx, pg, pattern) {
 		// The bubble may be parked on a promo card. Flip through the cards
 		// before calling the entry missing: on WorkBuddy the reward shares a
@@ -280,6 +282,9 @@ func (d *Driver) openCheckinPanel(ctx context.Context, pg page, pattern string) 
 		if step == "" {
 			continue
 		}
+		if note := d.dismissBlocker(ctx, pg); note != "" {
+			notes = append(notes, note)
+		}
 		label, ok := d.clickStep(ctx, pg, step)
 		if !ok {
 			continue
@@ -294,6 +299,29 @@ func (d *Driver) openCheckinPanel(ctx context.Context, pg page, pattern string) 
 		}
 	}
 	return strings.Join(notes, " → ")
+}
+
+// dismissBlocker closes a modal layer that would intercept the real mouse
+// clicks used to walk the app's menus (MiniMax's post-update "更新已来"
+// dialog). A missing overlay is the normal case and returns "".
+func (d *Driver) dismissBlocker(ctx context.Context, pg page) string {
+	if pg == nil {
+		return ""
+	}
+	label, err := pg.DismissOverlay(ctx)
+	if err != nil {
+		d.logInfo("checkin overlay probe failed", "profile", d.profile.Name, "error", err)
+		return ""
+	}
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return ""
+	}
+	d.logInfo("checkin overlay dismissed", "profile", d.profile.Name, "label", label)
+	if !sleepCtx(ctx, 600*time.Millisecond) {
+		return ""
+	}
+	return "关闭弹窗「" + label + "」"
 }
 
 // walkCarousel presses the indicator dots of a floating card carousel until
@@ -563,10 +591,11 @@ func (d *Driver) pickCheckinTarget(list []Target) (Target, error) {
 	return Target{}, fmt.Errorf("调试端口 %d 上没有可用页面", d.profile.CDP.Port)
 }
 
-// clickAndVerify polls for the check-in control, clicks it, then looks for
-// one of two proof signals: the control is gone, or the app showed a success
-// toast. Both a label and a detail line are returned so the UI can show what
-// was clicked and whether the app confirmed it.
+// clickAndVerify polls for the check-in control, clicks it, then requires
+// actual credit-change proof: a newly appeared credit-arrival/success message
+// or a balance increase. The entry disappearing alone is never enough. Both a
+// label and a detail line are returned so the UI can show what was clicked and
+// whether the app confirmed it.
 func (d *Driver) clickAndVerify(ctx context.Context, pg page) (label, detail string, verified bool) {
 	clickWait := checkinClickWait
 	if secs := d.profile.Checkin.WaitSeconds; secs > 0 {
@@ -575,11 +604,47 @@ func (d *Driver) clickAndVerify(ctx context.Context, pg page) (label, detail str
 	return d.clickAndVerifyWithin(ctx, pg, clickWait, checkinVerifyWait)
 }
 
+// proofLabels snapshots the short visible labels that already match the
+// credit-proof pattern before a click, so static reward descriptions such as
+// "领积分+500" cannot be mistaken for newly arrived credits.
+func (d *Driver) proofLabels(ctx context.Context, pg page) map[string]bool {
+	labels := map[string]bool{}
+	if pg == nil {
+		return labels
+	}
+	got, err := pg.ScanText(ctx, checkinSuccessHint, 20)
+	if err != nil {
+		return labels
+	}
+	for _, label := range got {
+		if label = strings.TrimSpace(label); label != "" {
+			labels[label] = true
+		}
+	}
+	return labels
+}
+
+// checkinBalance reads the current numeric credit balance when the profile
+// declares how to find it.
+func (d *Driver) checkinBalance(ctx context.Context, pg page) (int64, bool) {
+	if pg == nil || strings.TrimSpace(d.profile.Checkin.BalancePattern) == "" {
+		return 0, false
+	}
+	body, err := pg.Body(ctx)
+	if err != nil {
+		return 0, false
+	}
+	return backends.ParseCheckinBalance(d.profile.Checkin.BalancePattern, body)
+}
+
 func (d *Driver) clickAndVerifyWithin(ctx context.Context, pg page, clickWait, verifyWait time.Duration) (label, detail string, verified bool) {
 	pattern := strings.TrimSpace(d.profile.Checkin.Pattern)
 	if pattern == "" || pg == nil {
 		return "", "未配置签到入口（checkin.pattern 为空）", false
 	}
+	beforeProof := map[string]bool{}
+	var beforeBalance int64
+	hasBalance := false
 	deadline := time.Now().Add(clickWait)
 	var lastErr error
 	clicks := 0
@@ -587,6 +652,11 @@ func (d *Driver) clickAndVerifyWithin(ctx context.Context, pg page, clickWait, v
 	for {
 		var hit clickHit
 		for time.Now().Before(deadline) {
+			// Snapshot the proof labels and balance right before each click:
+			// the card may mount while we poll, and static copy such as
+			// "领积分+500" must be recorded as pre-existing, not as new proof.
+			beforeProof = d.proofLabels(ctx, pg)
+			beforeBalance, hasBalance = d.checkinBalance(ctx, pg)
 			got, err := pg.ClickTextHit(ctx, pattern)
 			if err != nil {
 				lastErr = err
@@ -626,13 +696,13 @@ func (d *Driver) clickAndVerifyWithin(ctx context.Context, pg page, clickWait, v
 		}
 		clicks++
 		labelHit = hit.Label
-		if landed := d.confirmed(ctx, pg, pattern, verifyWait/2); landed != "" {
+		if landed := d.confirmed(ctx, pg, verifyWait/2, beforeProof, beforeBalance, hasBalance); landed != "" {
 			return labelHit, "已点击「" + labelHit + "」" + landed, true
 		}
 		// Web components sometimes ignore element.click(); dispatch a real
 		// mouse click at the control's center before retrying.
 		if err := pg.ClickAt(ctx, hit.X, hit.Y); err == nil {
-			if landed := d.confirmed(ctx, pg, pattern, verifyWait/2); landed != "" {
+			if landed := d.confirmed(ctx, pg, verifyWait/2, beforeProof, beforeBalance, hasBalance); landed != "" {
 				return labelHit, "已点击「" + labelHit + "」（真实鼠标）" + landed, true
 			}
 		}
@@ -644,28 +714,42 @@ func (d *Driver) clickAndVerifyWithin(ctx context.Context, pg page, clickWait, v
 			break
 		}
 	}
-	return labelHit, "已点击「" + labelHit + "」，但未检测到确认提示", false
+	return labelHit, "已点击「" + labelHit + "」，但未检测到积分到账证据，未确认成功", false
 }
 
-// confirmed waits for one of the two proof signals and returns the phrase that
-// describes it ("" when the app never confirmed).
-func (d *Driver) confirmed(ctx context.Context, pg page, pattern string, wait time.Duration) string {
+// confirmed waits for actual credit-change proof: either a new credit-arrival
+// / success message that was not visible before the click, or a numeric
+// balance increase. Entry disappearance and bare "已领取/已签到" status chips
+// are not proof. It returns the phrase describing the proof, or "".
+func (d *Driver) confirmed(ctx context.Context, pg page, wait time.Duration, beforeProof map[string]bool, beforeBalance int64, hasBalance bool) string {
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		if msg, err := pg.TextMatch(ctx, checkinSuccessHint); err == nil && msg != "" {
-			return "，出现确认：「" + backends.Summarize(msg, 60) + "」"
+		if hasBalance {
+			if after, ok := d.checkinBalance(ctx, pg); ok && after > beforeBalance {
+				return fmt.Sprintf("，积分余额 %d → %d", beforeBalance, after)
+			}
 		}
-		// "领取中…" means the claim is still in flight: the entry is not gone,
-		// it is busy. Reading that as "入口已消失" reports a check-in that may
-		// never complete.
+		if got, err := pg.ScanText(ctx, checkinSuccessHint, 20); err == nil {
+			for _, label := range got {
+				label = strings.TrimSpace(label)
+				if label != "" && !beforeProof[label] {
+					return "，出现确认：「" + backends.Summarize(label, 60) + "」"
+				}
+			}
+		}
+		if msg, err := pg.TextMatch(ctx, checkinSuccessHint); err == nil {
+			msg = strings.TrimSpace(msg)
+			if msg != "" && !beforeProof[msg] {
+				return "，出现确认：「" + backends.Summarize(msg, 60) + "」"
+			}
+		}
+		// "领取中…" means the claim is still in flight; keep waiting for the
+		// actual arrival proof instead of calling it confirmed.
 		if pending, err := pg.TextMatch(ctx, backends.CheckinPendingHint); err == nil && pending != "" {
 			if !sleepCtx(ctx, 700*time.Millisecond) {
 				break
 			}
 			continue
-		}
-		if left, err := pg.TextMatch(ctx, pattern); err == nil && left == "" {
-			return "，入口已消失"
 		}
 		if !sleepCtx(ctx, 700*time.Millisecond) {
 			break
